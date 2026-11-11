@@ -104,7 +104,7 @@ public final class SingboxRuntime: @unchecked Sendable {
 
         let configPath = try writeConfig(configData)
         let usesElevatedTun = configContainsTunInbound(configData)
-        let elevatedLogPath = fileManager.temporaryDirectory
+        let elevatedLogPath = privateRuntimeDirectory
             .appendingPathComponent("v2dex-sing-box-\(UUID().uuidString).log")
             .path
 
@@ -339,10 +339,10 @@ public final class SingboxRuntime: @unchecked Sendable {
 
         let xrayConfigPath = try writeConfig(xrayConfigData, runtimeName: "xray")
         let tunConfigPath = try writeConfig(tunConfigData)
-        let elevatedLogPath = fileManager.temporaryDirectory
+        let elevatedLogPath = privateRuntimeDirectory
             .appendingPathComponent("v2dex-sing-box-\(UUID().uuidString).log")
             .path
-        let xrayLogPath = fileManager.temporaryDirectory
+        let xrayLogPath = privateRuntimeDirectory
             .appendingPathComponent("v2dex-xray-\(UUID().uuidString).log")
             .path
         fileManager.createFile(atPath: xrayLogPath, contents: nil)
@@ -443,7 +443,7 @@ public final class SingboxRuntime: @unchecked Sendable {
                 process: process,
                 elevatedPID: pid,
                 proxyPort: localSocksPort,
-                url: "https://www.youtube.com/generate_204"
+                url: "https://www.gstatic.com/generate_204"
             )
             stateQueue.sync {
                 self.connecting = false
@@ -649,11 +649,21 @@ public final class SingboxRuntime: @unchecked Sendable {
     }
 
     private func writeConfig(_ data: Data, runtimeName: String = "sing-box") throws -> String {
-        let directory = fileManager.temporaryDirectory.appendingPathComponent("v2dex-runtime", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: privateRuntimeDirectory, withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: 0o700])
+        try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: privateRuntimeDirectory.path)
+        let directory = privateRuntimeDirectory.appendingPathComponent("v2dex-runtime", isDirectory: true)
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: 0o700])
+        try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         let configURL = directory.appendingPathComponent("\(runtimeName)-\(UUID().uuidString).json")
         try data.write(to: configURL, options: .atomic)
         return configURL.path
+    }
+
+    private var privateRuntimeDirectory: URL {
+        fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("V2Dex/Runtime", isDirectory: true)
     }
 
     private func appendOutput(_ string: String) {
@@ -690,6 +700,24 @@ public final class SingboxRuntime: @unchecked Sendable {
     }
 
     private func launchElevatedSingbox(binaryPath: String, configPath: String, logPath: String) throws -> Int32 {
+        if !TunnelHelperClient.isInstalled,
+           let installer = Bundle.main.path(forResource: "install_macos_tunnel_helper", ofType: "py"),
+           let daemon = Bundle.main.path(forResource: "tunnel_daemon", ofType: "py") {
+            let command = [
+                "/usr/bin/python3", shellQuote(installer),
+                "--user-uid", String(getuid()),
+                "--temp-root", shellQuote(privateRuntimeDirectory.path),
+                "--daemon-source", shellQuote(daemon),
+                "--sing-box-source", shellQuote(binaryPath)
+            ].joined(separator: " ")
+            _ = try runAdministratorShell(command)
+            for _ in 0..<40 where !FileManager.default.fileExists(atPath: TunnelHelperClient.socketPath) {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
+        if TunnelHelperClient.isInstalled {
+            return try TunnelHelperClient.start(configPath: configPath, logPath: logPath)
+        }
         let stalePIDs = staleSingboxPIDs(binaryPath: binaryPath)
         var commands: [String] = []
         if !stalePIDs.isEmpty {
@@ -725,6 +753,11 @@ public final class SingboxRuntime: @unchecked Sendable {
 
     private func killElevatedSingbox(pid explicitPID: Int32? = nil) throws {
         guard let pid = explicitPID ?? stateQueue.sync(execute: { self.elevatedPID }) else {
+            return
+        }
+
+        if TunnelHelperClient.isInstalled {
+            try TunnelHelperClient.stop(pid: pid)
             return
         }
 
@@ -921,10 +954,10 @@ public final class SingboxRuntime: @unchecked Sendable {
 
         while Date() < deadline {
             guard process.isRunning else {
-                throw SingboxRuntimeError.proxyStartupFailed(reason: "xray exited during the YouTube connectivity check.")
+                throw SingboxRuntimeError.proxyStartupFailed(reason: "xray exited during the connectivity check.")
             }
             guard isPIDRunning(elevatedPID) else {
-                throw SingboxRuntimeError.proxyStartupFailed(reason: "TUN exited during the YouTube connectivity check.")
+                throw SingboxRuntimeError.proxyStartupFailed(reason: "TUN exited during the connectivity check.")
             }
 
             let probe = Process()
@@ -963,8 +996,8 @@ public final class SingboxRuntime: @unchecked Sendable {
         }
 
         let reason = lastProbeError.isEmpty
-            ? "YouTube did not respond through the selected config."
-            : "YouTube did not respond through the selected config: \(lastProbeError)"
+            ? "The selected config did not respond to the connectivity check."
+            : "The selected config did not respond to the connectivity check: \(lastProbeError)"
         throw SingboxRuntimeError.proxyStartupFailed(reason: reason)
     }
 

@@ -62,7 +62,8 @@ public enum SingboxConfigBuilder {
     public static func buildTunToLocalSocks(
         socksPort: Int = XrayConfigBuilder.localSocksProxyPort,
         directServer: String? = nil,
-        systemDNSServer: String? = nil
+        systemDNSServer: String? = nil,
+        directProcessNames: [String] = ["xray"]
     ) throws -> Data {
         var routeAddresses = [
             "0.0.0.0/1",
@@ -94,9 +95,7 @@ public enum SingboxConfigBuilder {
                 "action": "reject"
             ],
             [
-                "process_name": [
-                    "xray"
-                ],
+                "process_name": directProcessNames,
                 "action": "route",
                 "outbound": "direct"
             ],

@@ -11,6 +11,7 @@
     "bootstrap:macos": "npx react-native-macos-init --overwrite",
     "bootstrap:windows": "npx react-native-windows-init --overwrite",
     "typecheck": "tsc --noEmit",
+    "test:xray-dns": "node scripts/test-xray-dns.cjs",
     "lint": "eslint . --ext .ts,.tsx"
   },
   "dependencies": {

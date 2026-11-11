@@ -25,6 +25,9 @@ struct DashboardView: View {
         .popover(isPresented: proxyPopupBinding, arrowEdge: .top) {
             proxyPopover
         }
+        .sheet(isPresented: $store.showingFoxSignIn) {
+            FoxSignInView().environmentObject(store)
+        }
     }
 
     private var backgroundGlow: some View {
@@ -32,18 +35,18 @@ struct DashboardView: View {
             LinearGradient(
                 colors: [
                     Theme.background,
-                    Theme.navy.opacity(0.34),
+                    (store.connectionSource == "fox" ? Theme.orange : Theme.navy).opacity(store.connectionSource == "fox" ? 0.12 : 0.34),
                     Theme.background
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             LinearGradient(
-                colors: [.clear, Theme.purple.opacity(0.13), Theme.cyan.opacity(0.06), .clear],
+                colors: [.clear, (store.connectionSource == "fox" ? Theme.orange : Theme.purple).opacity(0.13), Theme.cyan.opacity(0.06), .clear],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            RadialGradient(colors: [Theme.violet.opacity(0.16), .clear], center: .bottomTrailing, startRadius: 120, endRadius: 520)
+            RadialGradient(colors: [(store.connectionSource == "fox" ? Theme.orange : Theme.violet).opacity(0.16), .clear], center: .bottomTrailing, startRadius: 120, endRadius: 520)
         }
         .ignoresSafeArea()
     }
@@ -56,8 +59,17 @@ struct DashboardView: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
-                    savedConfigsPanel
-                    subscriptionsSection
+                    HStack(spacing: 8) {
+                        sourceButton("Configs", value: "configs", icon: "network")
+                        sourceButton("Fox", value: "fox", icon: "flame.fill")
+                    }
+                    .disabled(store.tunnel.connected || store.tunnel.connecting)
+                    if store.connectionSource == "fox" {
+                        FoxPanelView()
+                    } else {
+                        savedConfigsPanel
+                        subscriptionsSection
+                    }
                 }
                 .padding(.horizontal, 28)
                 .padding(.bottom, 144)
@@ -88,7 +100,7 @@ struct DashboardView: View {
     private var topBar: some View {
         HStack(alignment: .top, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(store.activeProfile?.title ?? "No config selected")
+                Text(store.connectionTitle)
                     .font(.system(size: 30, weight: .black, design: .rounded))
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -113,6 +125,17 @@ struct DashboardView: View {
             }
             .padding(.top, 1)
         }
+    }
+
+    private func sourceButton(_ title: String, value: String, icon: String) -> some View {
+        Button { store.selectConnectionSource(value) } label: {
+            Label(title, systemImage: icon)
+                .font(.system(size: 15, weight: .bold))
+                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                .foregroundStyle(store.connectionSource == value ? .white : .white.opacity(0.5))
+                .background(RoundedRectangle(cornerRadius: 12).fill(store.connectionSource == value
+                    ? (value == "fox" ? Theme.orange.opacity(0.25) : Theme.purple.opacity(0.3)) : Color.white.opacity(0.04)))
+        }.buttonStyle(.plain)
     }
 
     private var savedConfigsPanel: some View {
@@ -439,6 +462,7 @@ struct DashboardView: View {
                 .frame(width: 120, alignment: .leading)
             } else {
                 routerSocksDockControl
+                    .disabled(store.connectionSource == "fox" || store.tunnel.connected || store.tunnel.connecting)
             }
         }
     }
@@ -517,7 +541,7 @@ struct DashboardView: View {
 
     private var pingControl: some View {
         Button {
-            store.runLatencyTest()
+            if store.connectionSource == "fox" { store.pingFox() } else { store.runLatencyTest() }
         } label: {
             HStack(spacing: 8) {
                 if store.pinging {
@@ -634,6 +658,7 @@ struct DashboardView: View {
             }
             .toggleStyle(.switch)
             .tint(Theme.currentAccent(store))
+            .disabled(store.tunnel.connected || store.tunnel.connecting)
 
             Toggle(isOn: routerSocksModeBinding) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -647,6 +672,7 @@ struct DashboardView: View {
             }
             .toggleStyle(.switch)
             .tint(Theme.currentAccent(store))
+            .disabled(store.connectionSource == "fox" || store.tunnel.connected || store.tunnel.connecting)
         }
         .padding(18)
         .frame(width: 300)
@@ -937,7 +963,7 @@ private enum Theme {
         if store.tunnel.connecting {
             return orange
         }
-        return violet
+        return store.connectionSource == "fox" ? orange : violet
     }
 
     @MainActor
@@ -948,7 +974,7 @@ private enum Theme {
         } else if store.tunnel.connecting {
             colors = [orange, Color(red: 1.0, green: 0.34, blue: 0.16)]
         } else {
-            colors = [violet, purple]
+            colors = store.connectionSource == "fox" ? [orange, Color(red: 1, green: 0.3, blue: 0.1)] : [violet, purple]
         }
         return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
     }
@@ -961,7 +987,9 @@ private enum Theme {
         } else if store.tunnel.connecting {
             colors = [Color.white.opacity(0.26), orange.opacity(0.84), panel]
         } else {
-            colors = [Color.white.opacity(0.30), violet.opacity(0.72), purple.opacity(0.54), panel]
+            colors = store.connectionSource == "fox"
+                ? [Color.white.opacity(0.30), orange.opacity(0.72), Color.orange.opacity(0.4), panel]
+                : [Color.white.opacity(0.30), violet.opacity(0.72), purple.opacity(0.54), panel]
         }
         return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
     }

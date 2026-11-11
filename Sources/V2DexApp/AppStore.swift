@@ -5,6 +5,20 @@ import V2DexCore
 
 @MainActor
 final class AppStore: ObservableObject {
+    @Published var connectionSource = "configs"
+    @Published var foxMode = "fastest"
+    @Published var foxCountry = "US"
+    @Published var foxLocations: [FoxLocation] = []
+    @Published var foxPinging = false
+    @Published var foxLoading = false
+    @Published var foxAccountReady = false
+    @Published var foxAccountLine = "Sign in to Firefox"
+    @Published var foxSignIn: FoxSignIn?
+    @Published var foxSigningIn = false
+    @Published var showingFoxSignIn = false
+    private var foxConnectTask: Task<Void, Never>?
+    private var foxConnected = false
+    private var foxPollTask: Task<Void, Never>?
     @Published var selection: SidebarSection = .overview
     @Published var tunnel = TunnelSnapshot()
     @Published var profiles: [ProfileSummary] = DemoData.profiles
@@ -87,6 +101,8 @@ final class AppStore: ObservableObject {
         tunnel.selectedNodeID = tunnel.selectedNodeID ?? profiles.first?.nodes.first?.id
         refreshConfigPreview()
         cleanupStaleProxyOnLaunch()
+        foxMode = UserDefaults.standard.string(forKey: "v2dex.fox.mode") ?? "fastest"
+        foxCountry = UserDefaults.standard.string(forKey: "v2dex.fox.country") ?? "US"
     }
 
     func toggleConnection() {
@@ -98,6 +114,7 @@ final class AppStore: ObservableObject {
     }
 
     func connect() {
+        if connectionSource == "fox" { connectFox(); return }
         if routerSocksModeEnabled {
             connectRouterSocksProxy()
             return
@@ -182,6 +199,7 @@ final class AppStore: ObservableObject {
     }
 
     func disconnect() {
+        if foxConnected || foxConnectTask != nil { disconnectFox(); return }
         if routerSocksProxyActive {
             disconnectRouterSocksProxy()
             return
@@ -232,6 +250,7 @@ final class AppStore: ObservableObject {
     }
 
     func setFullSystemTunnelEnabled(_ enabled: Bool) {
+        guard !tunnel.connected, !tunnel.connecting else { return }
         fullSystemTunnelEnabled = enabled
         if enabled {
             routerSocksModeEnabled = false
@@ -854,6 +873,187 @@ final class AppStore: ObservableObject {
 
     private var activeLocalProxyPort: Int {
         fullSystemTunnelEnabled ? Self.fullTunnelSocksPort : SingboxConfigBuilder.localProxyPort
+    }
+
+    var connectionTitle: String {
+        if connectionSource == "fox" {
+            if foxMode == "fastest" { return "Fox · Fastest" }
+            return "Fox · \(foxLocations.first(where: { $0.code == foxCountry })?.name ?? foxCountry)"
+        }
+        return activeProfile?.title ?? "No config selected"
+    }
+
+    func selectConnectionSource(_ value: String) {
+        guard !tunnel.connected, !tunnel.connecting else { return }
+        connectionSource = value
+        lastPingMs = nil
+        if value == "fox" { refreshFox() }
+    }
+
+    func setFoxSelection(mode: String, country: String? = nil) {
+        guard !tunnel.connected, !tunnel.connecting else { return }
+        foxMode = mode
+        if let country { foxCountry = country }
+        UserDefaults.standard.set(foxMode, forKey: "v2dex.fox.mode")
+        UserDefaults.standard.set(foxCountry, forKey: "v2dex.fox.country")
+        if mode == "location", foxAccountReady, !foxLocations.contains(where: { $0.pingMS != nil || $0.pingError != nil }) { pingFox() }
+    }
+
+    func refreshFox() {
+        guard !foxLoading else { return }
+        foxLoading = true
+        Task {
+            defer { foxLoading = false }
+            do {
+                foxLocations = try await FoxRuntime.shared.locations()
+                let json = try await FoxRuntime.shared.request("status")
+                foxAccountReady = ((json["accounts"] as? [String: Int])?["total"] ?? 0) > 0
+                foxAccountLine = foxAccountReady ? FoxRuntime.accountEmail : "Sign in to Firefox"
+                if let account = json["active_account"] as? [String: Any] {
+                    foxAccountLine = account["email"] as? String ?? FoxRuntime.accountEmail
+                }
+                if !tunnel.connected, !tunnel.connecting, tunnel.lastError == nil { statusLine = "Fox ready · direct from this Mac" }
+                if foxMode == "location", foxAccountReady, !foxLocations.contains(where: { $0.pingMS != nil || $0.pingError != nil }) { pingFox() }
+            } catch { statusLine = error.localizedDescription }
+        }
+    }
+
+    func pingFox() {
+        guard !foxPinging else { return }
+        foxPinging = true
+        Task {
+            defer { foxPinging = false }
+            do { foxLocations = try await FoxRuntime.shared.ping(); statusLine = "Fox delays updated" }
+            catch { statusLine = error.localizedDescription }
+        }
+    }
+
+    func signInFox(password: String) {
+        guard !foxSigningIn else { return }
+        foxSigningIn = true
+        Task {
+            do {
+                foxSignIn = try await FoxRuntime.shared.signIn(email: FoxRuntime.accountEmail, password: password)
+                pollFoxSignIn()
+            } catch { statusLine = error.localizedDescription; foxSigningIn = false }
+        }
+    }
+    func answerFoxSignIn(_ value: String) {
+        guard let signin = foxSignIn else { return }
+        Task {
+            do { foxSignIn = try await FoxRuntime.shared.answer(signin.id, value: value); pollFoxSignIn() }
+            catch { statusLine = error.localizedDescription }
+        }
+    }
+    private func pollFoxSignIn() {
+        foxPollTask?.cancel()
+        foxPollTask = Task {
+            while !Task.isCancelled, let signin = foxSignIn {
+                do {
+                    let state = try await FoxRuntime.shared.signInState(signin.id)
+                    foxSignIn = state
+                    if state.step == "done" {
+                        foxSigningIn = false; showingFoxSignIn = false; foxSignIn = nil
+                        refreshFox(); return
+                    }
+                    if ["failed", "cancelled"].contains(state.step) { foxSigningIn = false; return }
+                    try await Task.sleep(for: .seconds(1))
+                } catch { if !Task.isCancelled { statusLine = error.localizedDescription; foxSigningIn = false }; return }
+            }
+        }
+    }
+
+    private func connectFox() {
+        guard !tunnel.connecting, !tunnel.connected else { return }
+        tunnel.connecting = true; tunnel.lastError = nil; statusLine = "Connecting Fox..."
+        let selection = foxMode == "fastest" ? "fastest" : foxCountry
+        let useTun = fullSystemTunnelEnabled
+        foxConnectTask = Task {
+            var startedRouting = false
+            do {
+                try await FoxRuntime.shared.ensureStarted()
+                try Task.checkCancellation()
+                let accountStatus = try await FoxRuntime.shared.request("status")
+                guard ((accountStatus["accounts"] as? [String: Int])?["total"] ?? 0) > 0 else {
+                    showingFoxSignIn = true
+                    throw FoxError.unavailable("Sign in to your Firefox account first")
+                }
+                if selection == "fastest" {
+                    statusLine = "Finding the fastest Fox location..."
+                    while foxPinging { try await Task.sleep(for: .milliseconds(200)) }
+                    if !foxLocations.contains(where: { $0.pingMS != nil }) {
+                        foxPinging = true
+                        do { foxLocations = try await FoxRuntime.shared.ping(); foxPinging = false }
+                        catch { foxPinging = false; throw error }
+                    }
+                    try Task.checkCancellation()
+                }
+                try await FoxRuntime.shared.select(selection)
+                try Task.checkCancellation()
+                try await FoxRuntime.shared.power(true)
+                // Opening a local socket alone does not prove upstream health.
+                // The engine's real HTTP test must pass before routing this Mac.
+                var probe: TunnelHTTPProbeResult?
+                var lastProbeError: Error = URLError(.cannotConnectToHost)
+                // The engine connects lazily: a real request, rather than a
+                // status poll, wakes it and performs fastest-country selection.
+                for _ in 0..<3 {
+                    try Task.checkCancellation()
+                    do {
+                        probe = try await ConnectivityTester.testHTTPViaLocalProxy(url: "https://www.gstatic.com/generate_204", proxyHost: "127.0.0.1", proxyPort: FoxRuntime.proxyPort, timeout: 30)
+                        break
+                    } catch {
+                        lastProbeError = error
+                        try await Task.sleep(for: .milliseconds(300))
+                    }
+                }
+                guard let probe else { throw lastProbeError }
+                lastPingMs = probe.latencyMs
+                try Task.checkCancellation()
+                let node = ProxyNode(id: "v2dex-local-fox", name: "Fox", protocolType: "socks5", server: "127.0.0.1", port: FoxRuntime.proxyPort, security: nil, transport: nil, sni: nil, path: nil)
+                let xrayData = try FoxConfigBuilder.xray(
+                    httpPort: useTun ? Self.fullTunnelHTTPPort : XrayConfigBuilder.localHTTPProxyPort,
+                    socksPort: useTun ? Self.fullTunnelSocksPort : XrayConfigBuilder.localSocksProxyPort)
+                let egress = useTun ? try await FoxRuntime.shared.egressAddresses() : []
+                let tunData = try FoxConfigBuilder.tun(socksPort: Self.fullTunnelSocksPort, egressAddresses: egress)
+                startedRouting = true
+                let snapshot = try await Task.detached {
+                    if useTun {
+                        return try SingboxRuntime.shared.startXrayBackedTun(xrayConfigData: xrayData,
+                            tunConfigData: tunData, mode: .full, localSocksPort: Self.fullTunnelSocksPort)
+                    }
+                    return try SingboxRuntime.shared.startXray(configData: xrayData, mode: .full)
+                }.value
+                try Task.checkCancellation()
+                foxConnected = true; tunnel.connected = snapshot.connected; tunnel.connecting = false
+                tunnel.lastConnectedAt = Date(); statusLine = "Fox connected · \(useTun ? "Full Tunnel" : "System proxy")"
+                foxConnectTask = nil
+                await refreshExitLocation(afterConnectingTo: node, proxyPort: activeLocalProxyPort)
+            } catch {
+                if startedRouting { try? SingboxRuntime.shared.stopIfNeeded() }
+                try? await FoxRuntime.shared.power(false)
+                tunnel.connected = false; tunnel.connecting = false; foxConnected = false; foxConnectTask = nil
+                if !(error is CancellationError) { tunnel.lastError = error.localizedDescription; statusLine = "Fox: \(error.localizedDescription)" }
+                else { statusLine = "Disconnected" }
+            }
+        }
+    }
+    private func disconnectFox() {
+        if let task = foxConnectTask {
+            task.cancel(); statusLine = "Disconnecting Fox..."
+            Task { try? await FoxRuntime.shared.power(false) }
+            return
+        }
+        tunnel.connecting = true
+        Task {
+            do {
+                try SingboxRuntime.shared.stopIfNeeded()
+                try await FoxRuntime.shared.power(false)
+                tunnel.lastError = nil; statusLine = "Disconnected"
+            } catch { tunnel.lastError = error.localizedDescription; statusLine = error.localizedDescription }
+            foxConnected = false; tunnel.connected = false; tunnel.connecting = false
+            tunnel.exitIP = nil; tunnel.countryCode = nil; tunnel.countryName = nil
+        }
     }
 
     private func refreshExitLocation(afterConnectingTo node: ProxyNode, proxyPort: Int) async {

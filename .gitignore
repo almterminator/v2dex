@@ -28,3 +28,6 @@ macos/build-arm64
 .build-artifacts/windows-installer
 .removed-app-bundles
 android/local.properties
+
+# Generated audits/build products are local; existing tracked releases remain tracked.
+.build-artifacts/

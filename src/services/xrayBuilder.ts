@@ -8,7 +8,7 @@ interface BuildOptions {
 }
 
 export function buildXrayConfig({node, localSocksPort = LOCAL_SOCKS_PORT}: BuildOptions) {
-  return {
+  const config = {
     log: {
       loglevel: 'warning',
     },
@@ -63,6 +63,36 @@ export function buildXrayConfig({node, localSocksPort = LOCAL_SOCKS_PORT}: Build
           network: 'tcp,udp',
           outboundTag: 'proxy',
         },
+      ],
+    },
+  };
+
+  // Opt in per SOCKS profile. Existing links and other protocols keep their
+  // original DNS, outbound and routing configuration.
+  const uriBeforeFragment = (node.rawUri ?? '').split('#', 1)[0];
+  if (node.protocol !== 'socks5' || !/[?&]dns=doh(?:[&#]|$)/.test(uriBeforeFragment)) {
+    return config;
+  }
+
+  // A numeric endpoint avoids resolving the proxy through its own DoH route.
+  if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(node.server) && !node.server.includes(':')) {
+    throw new Error('DNS-over-HTTPS mode requires a numeric SOCKS server address.');
+  }
+
+  return {
+    ...config,
+    dns: {
+      servers: [{address: 'https://1.1.1.1/dns-query', timeoutMs: 15000}],
+      queryStrategy: 'UseIP',
+      disableFallback: true,
+    },
+    outbounds: [...config.outbounds, {tag: 'dns-out', protocol: 'dns'}],
+    routing: {
+      ...config.routing,
+      domainStrategy: 'AsIs',
+      rules: [
+        {type: 'field', network: 'tcp,udp', port: '53', outboundTag: 'dns-out'},
+        ...config.routing.rules,
       ],
     },
   };

@@ -1,0 +1,250 @@
+diff --git a/core/cmd/firefox-vpn-core/commands.go b/core/cmd/firefox-vpn-core/commands.go
+index 4541417..a3b5dc6 100644
+--- a/core/cmd/firefox-vpn-core/commands.go
++++ b/core/cmd/firefox-vpn-core/commands.go
+@@ -35,7 +35,7 @@ func runAddAccount(paths service.DataPaths) error {
+ 		return err
+ 	}
+ 
+-	token, email, password := interactiveSignIn()
++	token, email, _ := interactiveSignIn()
+ 	now := time.Now()
+ 	acc, created, err := store.Add(email, &fxa.SavedTokens{
+ 		AccessToken:  token.AccessToken,
+@@ -47,9 +47,6 @@ func runAddAccount(paths service.DataPaths) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	if err := store.SetPassword(acc.ID, password); err != nil {
+-		fmt.Println("Saving the password failed:", err)
+-	}
+ 	list, err := store.List()
+ 	if err != nil {
+ 		return err
+diff --git a/core/internal/controlplane/client.go b/core/internal/controlplane/client.go
+index 4c02fed..cf248f8 100644
+--- a/core/internal/controlplane/client.go
++++ b/core/internal/controlplane/client.go
+@@ -125,3 +125,7 @@ func ReadErrorBody(r io.Reader) string {
+ 	}
+ 	return string(body)
+ }
++
++// UsingDefaultTransport reports whether the client has its normal transport.
++// FxA uses this to preserve test and relay transports.
++func UsingDefaultTransport() bool { return client.Transport == defaultTransport }
+diff --git a/core/internal/fxa/challenge.go b/core/internal/fxa/challenge.go
+index 1b3fbb8..9555e10 100644
+--- a/core/internal/fxa/challenge.go
++++ b/core/internal/fxa/challenge.go
+@@ -451,7 +451,12 @@ func contextWithMinDeadline(ctx context.Context, d time.Duration) (context.Conte
+ 	go func() {
+ 		select {
+ 		case <-ctx.Done():
+-			cancel()
++			// A shorter caller deadline is the reason this context was
++			// extended. Let the new deadline finish the challenge, while
++			// still honoring an explicit caller cancellation.
++			if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
++				cancel()
++			}
+ 		case <-watcherDone:
+ 		}
+ 	}()
+diff --git a/core/internal/fxa/challenge_e2e_test.go b/core/internal/fxa/challenge_e2e_test.go
+index 7026472..ed6a6a0 100644
+--- a/core/internal/fxa/challenge_e2e_test.go
++++ b/core/internal/fxa/challenge_e2e_test.go
+@@ -3,6 +3,7 @@ package fxa
+ import (
+ 	"context"
+ 	"os"
++	"strings"
+ 	"testing"
+ )
+ 
+@@ -26,4 +27,30 @@ func TestSolveFastlyChallengeE2E(t *testing.T) {
+ 		t.Fatal("expected dummy login to fail")
+ 	}
+ 	t.Logf("dummy login result: %v", err)
++
++	_, tokenErr := OAuthToken(ctx, strings.Repeat("0", 64))
++	if tokenErr == nil {
++		t.Fatal("expected dummy OAuth token request to fail")
++	}
++	if strings.Contains(tokenErr.Error(), "HTTP 406") {
++		t.Fatalf("OAuth token request never reached FxA origin: %v", tokenErr)
++	}
++	t.Logf("dummy OAuth token result: %v", tokenErr)
++}
++
++func TestCurlAuthE2E(t *testing.T) {
++	if os.Getenv("FXA_E2E") != "1" {
++		t.Skip("set FXA_E2E=1")
++	}
++	ctx := context.Background()
++	_, loginErr := fxaLogin(ctx, "nonexistent-user-e2e@example.invalid", "dummy-password", "")
++	if loginErr == nil || strings.Contains(loginErr.Error(), "HTTP 406") {
++		t.Fatalf("unexpected login result: %v", loginErr)
++	}
++	t.Logf("dummy login result: %v", loginErr)
++	_, tokenErr := OAuthToken(ctx, strings.Repeat("0", 64))
++	if tokenErr == nil || strings.Contains(tokenErr.Error(), "HTTP 406") {
++		t.Fatalf("unexpected token result: %v", tokenErr)
++	}
++	t.Logf("dummy token result: %v", tokenErr)
+ }
+diff --git a/core/internal/fxa/challenge_test.go b/core/internal/fxa/challenge_test.go
+index 9fcdcd5..5824547 100644
+--- a/core/internal/fxa/challenge_test.go
++++ b/core/internal/fxa/challenge_test.go
+@@ -100,6 +100,32 @@ func TestChallengeSlotWaiterGivesUp(t *testing.T) {
+ 	}
+ }
+ 
++func TestContextWithMinDeadlineExtendsShortCallerDeadline(t *testing.T) {
++	parent, cancelParent := context.WithTimeout(context.Background(), 15*time.Millisecond)
++	defer cancelParent()
++	extended, cancelExtended := contextWithMinDeadline(parent, 500*time.Millisecond)
++	defer cancelExtended()
++
++	<-parent.Done()
++	select {
++	case <-extended.Done():
++		t.Fatalf("extended challenge context ended with the shorter caller: %v", extended.Err())
++	case <-time.After(30 * time.Millisecond):
++	}
++}
++
++func TestContextWithMinDeadlineHonorsExplicitCancel(t *testing.T) {
++	parent, cancelParent := context.WithCancel(context.Background())
++	extended, cancelExtended := contextWithMinDeadline(parent, 500*time.Millisecond)
++	defer cancelExtended()
++	cancelParent()
++	select {
++	case <-extended.Done():
++	case <-time.After(100 * time.Millisecond):
++		t.Fatal("explicit caller cancellation did not stop the challenge")
++	}
++}
++
+ // The solver's requests carry the User-Agent the API calls do.
+ func TestChallengeRequestsCarryFirefoxUserAgent(t *testing.T) {
+ 	var got []string
+diff --git a/core/internal/fxa/fxa.go b/core/internal/fxa/fxa.go
+index c563454..3fcabfe 100644
+--- a/core/internal/fxa/fxa.go
++++ b/core/internal/fxa/fxa.go
+@@ -144,7 +144,7 @@ func fxaDo(ctx context.Context, newRequest func() (*http.Request, error)) (*http
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		resp, err := controlplane.Do(req)
++		resp, err := doFxARequest(req)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+diff --git a/core/internal/fxa/oauth_transport_other.go b/core/internal/fxa/oauth_transport_other.go
+new file mode 100644
+index 0000000..517fe4d
+--- /dev/null
++++ b/core/internal/fxa/oauth_transport_other.go
+@@ -0,0 +1,10 @@
++//go:build !darwin && !linux
++
++package fxa
++
++import (
++	"github.com/armanlife/firefox-vpn-client/core/internal/controlplane"
++	"net/http"
++)
++
++func doFxARequest(req *http.Request) (*http.Response, error) { return controlplane.Do(req) }
+diff --git a/core/internal/fxa/oauth_transport_unix.go b/core/internal/fxa/oauth_transport_unix.go
+new file mode 100644
+index 0000000..65ef286
+--- /dev/null
++++ b/core/internal/fxa/oauth_transport_unix.go
+@@ -0,0 +1,82 @@
++//go:build darwin || linux
++
++package fxa
++
++import (
++	"bytes"
++	"fmt"
++	"io"
++	"net/http"
++	"os"
++	"os/exec"
++	"strconv"
++	"strings"
++
++	"github.com/armanlife/firefox-vpn-client/core/internal/controlplane"
++)
++
++// doFxARequest uses system curl for the Firefox Accounts OAuth endpoint,
++// whose Go transport receives HTTP 406 on this network. Keep credentials
++// in mode-0600 files and preserve the Go client for challenge-based sign-in.
++func doFxARequest(req *http.Request) (*http.Response, error) {
++	if req.URL.Path != "/v1/oauth/token" || !controlplane.UsingDefaultTransport() {
++		return controlplane.Do(req)
++	}
++	dir, err := os.MkdirTemp("", "v2dex-fxa-oauth-")
++	if err != nil {
++		return nil, err
++	}
++	defer os.RemoveAll(dir)
++	if err := os.Chmod(dir, 0700); err != nil {
++		return nil, err
++	}
++	var payload []byte
++	if req.Body != nil {
++		payload, err = io.ReadAll(req.Body)
++		if err != nil {
++			return nil, err
++		}
++	}
++	bodyPath, headerPath, responsePath := dir+"/request.json", dir+"/headers", dir+"/response.json"
++	if err := os.WriteFile(bodyPath, payload, 0600); err != nil {
++		return nil, err
++	}
++	var headers strings.Builder
++	for name, values := range req.Header {
++		if strings.EqualFold(name, "User-Agent") {
++			continue
++		}
++		for _, value := range values {
++			if strings.ContainsAny(value, "\r\n") {
++				return nil, fmt.Errorf("invalid Firefox Accounts header %s", name)
++			}
++			headers.WriteString(name + ": " + value + "\n")
++		}
++	}
++	headers.WriteString("User-Agent: V2Dex-Fox/0.3.0\n")
++	if err := os.WriteFile(headerPath, []byte(headers.String()), 0600); err != nil {
++		return nil, err
++	}
++	cmd := exec.CommandContext(req.Context(), "/usr/bin/curl",
++		"--silent", "--show-error", "--proto", "=https", "--noproxy", "*",
++		"--request", req.Method, "--header", "@"+headerPath,
++		"--output", responsePath, "--write-out", "%{http_code}")
++	if req.Body != nil {
++		cmd.Args = append(cmd.Args, "--data-binary", "@"+bodyPath)
++	}
++	cmd.Args = append(cmd.Args, req.URL.String())
++	var stdout, stderr bytes.Buffer
++	cmd.Stdout, cmd.Stderr = &stdout, &stderr
++	if err := cmd.Run(); err != nil {
++		return nil, fmt.Errorf("OAuth transport failed: %w: %s", err, strings.TrimSpace(stderr.String()))
++	}
++	status, err := strconv.Atoi(strings.TrimSpace(stdout.String()))
++	if err != nil {
++		return nil, fmt.Errorf("OAuth transport returned invalid status: %w", err)
++	}
++	responseBody, err := os.ReadFile(responsePath)
++	if err != nil {
++		return nil, err
++	}
++	return &http.Response{StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status)), Body: io.NopCloser(bytes.NewReader(responseBody)), Header: make(http.Header), Request: req}, nil
++}

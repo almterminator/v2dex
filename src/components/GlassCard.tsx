@@ -9,6 +9,14 @@ type GlassCardProps = PropsWithChildren<{
 }>;
 
 export function GlassCard({children, style, innerStyle}: GlassCardProps) {
+  if (Platform.OS === 'android') {
+    return (
+      <View style={[styles.wrapper, styles.inner, styles.androidSurface, style, innerStyle]}>
+        {children}
+      </View>
+    );
+  }
+
   const panelColors =
     Platform.OS === 'macos'
       ? ['rgba(15, 17, 30, 0.92)', 'rgba(15, 17, 30, 0.92)']
@@ -38,7 +46,15 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   inner: {
-    backgroundColor: Platform.OS === 'macos' ? 'rgba(10, 12, 22, 0.90)' : colors.panel,
+    backgroundColor: Platform.OS === 'android'
+      ? 'transparent'
+      : Platform.OS === 'macos' ? 'rgba(10, 12, 22, 0.90)' : colors.panel,
     padding: 18,
-  }
+  },
+  androidSurface: {
+    backgroundColor: '#151523',
+    borderColor: 'rgba(155,140,255,0.32)',
+    elevation: 0,
+    shadowOpacity: 0,
+  },
 });

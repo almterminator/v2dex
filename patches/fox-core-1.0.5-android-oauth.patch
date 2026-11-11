@@ -1,0 +1,283 @@
+diff --git a/core/go.mod b/core/go.mod
+index b08ac5d..d02930e 100644
+--- a/core/go.mod
++++ b/core/go.mod
+@@ -5,6 +5,8 @@ go 1.27.2
+ require (
+ 	fyne.io/systray v1.12.2
+ 	github.com/Microsoft/go-winio v0.6.2
++	github.com/bogdanfinn/fhttp v0.6.8
++	github.com/bogdanfinn/tls-client v1.14.0
+ 	github.com/quic-go/quic-go v0.59.0
+ 	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1
+ 	github.com/sagernet/netlink v0.0.0-20240612041022-b9a21c07ac6a
+@@ -19,18 +21,26 @@ require (
+ )
+ 
+ require (
++	github.com/andybalholm/brotli v1.2.0 // indirect
++	github.com/bdandy/go-errors v1.2.2 // indirect
++	github.com/bdandy/go-socks4 v1.2.3 // indirect
++	github.com/bogdanfinn/quic-go-utls v1.0.9-utls // indirect
++	github.com/bogdanfinn/utls v1.7.7-barnius // indirect
++	github.com/bogdanfinn/websocket v1.5.5-barnius // indirect
+ 	github.com/florianl/go-nfqueue/v2 v2.1.0 // indirect
+ 	github.com/fsnotify/fsnotify v1.9.0 // indirect
+ 	github.com/go-ole/go-ole v1.3.0 // indirect
+ 	github.com/godbus/dbus/v5 v5.1.0 // indirect
+ 	github.com/google/btree v1.1.3 // indirect
+ 	github.com/google/go-cmp v0.7.0 // indirect
++	github.com/klauspost/compress v1.18.2 // indirect
+ 	github.com/mdlayher/netlink v1.11.2 // indirect
+ 	github.com/mdlayher/socket v0.6.0 // indirect
+ 	github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646 // indirect
+ 	github.com/quic-go/qpack v0.6.0 // indirect
+ 	github.com/sagernet/fswatch v0.1.2 // indirect
+ 	github.com/sagernet/nftables v0.3.0-mod.4 // indirect
++	github.com/tam7t/hpkp v0.0.0-20160821193359-2b70b4024ed5 // indirect
+ 	github.com/vishvananda/netns v0.0.5 // indirect
+ 	go4.org/netipx v0.0.0-20231129151722-fdeea329fbba // indirect
+ 	golang.org/x/exp v0.0.0-20250711185948-6ae5c78190dc // indirect
+diff --git a/core/go.sum b/core/go.sum
+index ddb4e4a..6ddb4ab 100644
+--- a/core/go.sum
++++ b/core/go.sum
+@@ -2,6 +2,22 @@ fyne.io/systray v1.12.2 h1:Y8DZxgLHsVQt6rY9Zrkkg+j67S7vv/1F2viOWKPpVeA=
+ fyne.io/systray v1.12.2/go.mod h1:RVwqP9nYMo7h5zViCBHri2FgjXF7H2cub7MAq4NSoLs=
+ github.com/Microsoft/go-winio v0.6.2 h1:F2VQgta7ecxGYO8k3ZZz3RS8fVIXVxONVUPlNERoyfY=
+ github.com/Microsoft/go-winio v0.6.2/go.mod h1:yd8OoFMLzJbo9gZq8j5qaps8bJ9aShtEA8Ipt1oGCvU=
++github.com/andybalholm/brotli v1.2.0 h1:ukwgCxwYrmACq68yiUqwIWnGY0cTPox/M94sVwToPjQ=
++github.com/andybalholm/brotli v1.2.0/go.mod h1:rzTDkvFWvIrjDXZHkuS16NPggd91W3kUSvPlQ1pLaKY=
++github.com/bdandy/go-errors v1.2.2 h1:WdFv/oukjTJCLa79UfkGmwX7ZxONAihKu4V0mLIs11Q=
++github.com/bdandy/go-errors v1.2.2/go.mod h1:NkYHl4Fey9oRRdbB1CoC6e84tuqQHiqrOcZpqFEkBxM=
++github.com/bdandy/go-socks4 v1.2.3 h1:Q6Y2heY1GRjCtHbmlKfnwrKVU/k81LS8mRGLRlmDlic=
++github.com/bdandy/go-socks4 v1.2.3/go.mod h1:98kiVFgpdogR8aIGLWLvjDVZ8XcKPsSI/ypGrO+bqHI=
++github.com/bogdanfinn/fhttp v0.6.8 h1:LiQyHOY3i0QoxxNB7nq27/nGNNbtPj0fuBPozhR7Ws4=
++github.com/bogdanfinn/fhttp v0.6.8/go.mod h1:A+EKDzMx2hb4IUbMx4TlkoHnaJEiLl8r/1Ss1Y+5e5M=
++github.com/bogdanfinn/quic-go-utls v1.0.9-utls h1:tV6eDEiRbRCcepALSzxR94JUVD3N3ACIiRLgyc2Ep8s=
++github.com/bogdanfinn/quic-go-utls v1.0.9-utls/go.mod h1:aHph9B9H9yPOt5xnhWKSOum27DJAqpiHzwX+gjvaXcg=
++github.com/bogdanfinn/tls-client v1.14.0 h1:vyk7Cn4BIvLAGVuMfb0tP22OqogfO1lYamquQNEZU1A=
++github.com/bogdanfinn/tls-client v1.14.0/go.mod h1:LsU6mXVn8MOFDwTkyRfI7V1BZM1p0wf2ZfZsICW/1fM=
++github.com/bogdanfinn/utls v1.7.7-barnius h1:OuJ497cc7F3yKNVHRsYPQdGggmk5x6+V5ZlrCR7fOLU=
++github.com/bogdanfinn/utls v1.7.7-barnius/go.mod h1:aAK1VZQlpKZClF1WEQeq6kyclbkPq4hz6xTbB5xSlmg=
++github.com/bogdanfinn/websocket v1.5.5-barnius h1:bY+qnxpai1qe7Jmjx+Sds/cmOSpuuLoR8x61rWltjOI=
++github.com/bogdanfinn/websocket v1.5.5-barnius/go.mod h1:gvvEw6pTKHb7yOiFvIfAFTStQWyrm25BMVCTj5wRSsI=
+ github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM=
+ github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
+ github.com/florianl/go-nfqueue/v2 v2.1.0 h1:Fywt30TY/evxyDySpXjxQ1jsRW7nQbLpOhELqpr4068=
+@@ -18,6 +34,8 @@ github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
+ github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
+ github.com/jsimonetti/rtnetlink/v2 v2.2.0 h1:/KfZ310gOAFrXXol5VwnFEt+ucldD/0dsSRZwpHCP9w=
+ github.com/jsimonetti/rtnetlink/v2 v2.2.0/go.mod h1:lbjDHxC+5RJ08lzPeA90Ls2pEoId3F08MoEMlhfHxeI=
++github.com/klauspost/compress v1.18.2 h1:iiPHWW0YrcFgpBYhsA6D1+fqHssJscY/Tm/y2Uqnapk=
++github.com/klauspost/compress v1.18.2/go.mod h1:R0h/fSBs8DE4ENlcrlib3PsXS61voFxhIs2DeRhCvJ4=
+ github.com/mdlayher/netlink v1.11.2 h1:HKh2jqe+omdSWcQ88nrT7INE61B0NXfiSPFdgL4YbNI=
+ github.com/mdlayher/netlink v1.11.2/go.mod h1:uT2Yc/QLaZubzDpZIBi9d4GoeLwtp3x1AMeqSRrK2sA=
+ github.com/mdlayher/socket v0.6.0 h1:ScZPaAGyO1icQnbFrhPM8mnXyMu9qukC1K4ZoM2IQKU=
+@@ -44,10 +62,14 @@ github.com/sagernet/sing-tun v0.9.6 h1:6NfiiT7FZMTnqs+Vvn/APQPMvdOGJ00DM4GPCe9mw
+ github.com/sagernet/sing-tun v0.9.6/go.mod h1:3EgPst7agntRO7D6GOsiZ1l9FoqdLeuWmKT5TnWkmf0=
+ github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
+ github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
++github.com/tam7t/hpkp v0.0.0-20160821193359-2b70b4024ed5 h1:YqAladjX7xpA6BM04leXMWAEjS0mTZ5kUU9KRBriQJc=
++github.com/tam7t/hpkp v0.0.0-20160821193359-2b70b4024ed5/go.mod h1:2JjD2zLQYH5HO74y5+aE3remJQvl6q4Sn6aWA2wD1Ng=
+ github.com/tc-hib/winres v0.3.1 h1:CwRjEGrKdbi5CvZ4ID+iyVhgyfatxFoizjPhzez9Io4=
+ github.com/tc-hib/winres v0.3.1/go.mod h1:C/JaNhH3KBvhNKVbvdlDWkbMDO9H4fKKDaN7/07SSuk=
+ github.com/vishvananda/netns v0.0.5 h1:DfiHV+j8bA32MFM7bfEunvT8IAqQ/NzSJHtcmW5zdEY=
+ github.com/vishvananda/netns v0.0.5/go.mod h1:SpkAiCQRtJ6TvvxPnOSyH3BMl6unz3xZlaprSwhNNJM=
++github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=
++github.com/xyproto/randomstring v1.0.5/go.mod h1:rgmS5DeNXLivK7YprL0pY+lTuhNQW3iGxZ18UQApw/E=
+ go.uber.org/mock v0.5.2 h1:LbtPTcP8A5k9WPXj54PPPbjcI4Y6lhyOZXn+VS7wNko=
+ go.uber.org/mock v0.5.2/go.mod h1:wLlUxC2vVTPTaE3UD51E0BGOAElKrILxhVSDYQLld5o=
+ go4.org/netipx v0.0.0-20231129151722-fdeea329fbba h1:0b9z3AuHCjxk0x/opv64kcgZLBseWJUpBw5I82+2U4M=
+@@ -62,19 +84,25 @@ golang.org/x/mobile v0.0.0-20260908204917-8b95e45f8d3e h1:zYnHsDmxfxKH/x9DjYNAdo
+ golang.org/x/mobile v0.0.0-20260908204917-8b95e45f8d3e/go.mod h1:+g6JKqLjAprgkdZKuuBhkhIN9zvSktraeSABDN2M7p8=
+ golang.org/x/mod v0.41.0 h1:qJmnOUb4YB+FsEuM3HcWucdZASCPGhsX6uljO6pog0c=
+ golang.org/x/mod v0.41.0/go.mod h1:Ek9pY8RKWXwsWvd3rQiHYtMqkjSUV+s1Rj7j4H5Ur6o=
++golang.org/x/net v0.0.0-20211104170005-ce137452f963/go.mod h1:9nx3DQGgdP8bBQD5qxJ1jj9UTztislL4KSBs9R2vV5Y=
+ golang.org/x/net v0.59.0 h1:5zfYln+w5XCxwrnMMJPufRgNoXEaGxl0wo5GqPXyues=
+ golang.org/x/net v0.59.0/go.mod h1:2DA/G1UfVbCpQPeWTmMPGY7Cs2PkBkwu743bVX5PIVg=
+ golang.org/x/sync v0.23.0 h1:KameEIfc1IkluZyXWLn39Wd4tURc6GbCiISGiZm2bQk=
+ golang.org/x/sync v0.23.0/go.mod h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=
++golang.org/x/sys v0.0.0-20201119102817-f84b799fce68/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
++golang.org/x/sys v0.0.0-20210423082822-04245dca01da/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
+ golang.org/x/sys v0.1.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+ golang.org/x/sys v0.48.0 h1:bbX/i/6MgT9BVLM9RT1thmxL04yeTAhbEz4SyadbXoo=
+ golang.org/x/sys v0.48.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
++golang.org/x/term v0.0.0-20201126162022-7de9c90e9dd1/go.mod h1:bj7SfCRtBDWHUb9snDiAeCFNEtKQo2Wmx5Cou7ajbmo=
+ golang.org/x/term v0.46.0 h1:3+OXuTbaKDgwk8jTi3aSLHRlmWqHEUDUtxnbFigO4YE=
+ golang.org/x/term v0.46.0/go.mod h1:+K02xbkittuwc0Am4abfA3Fc+XRGXkvBXNO88NCXPoc=
++golang.org/x/text v0.3.6/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=
+ golang.org/x/text v0.42.0 h1:JbOZXgfeCPU9gacVtYliJqOhD+zhrEqK4LfdpmlUZqI=
+ golang.org/x/text v0.42.0/go.mod h1:ojzP1Z+2QtioaF8DTtO8K5q7JWVVYwZKenzujK0Zd0E=
+ golang.org/x/time v0.15.0 h1:bbrp8t3bGUeFOx08pvsMYRTCVSMk89u4tKbNOZbp88U=
+ golang.org/x/time v0.15.0/go.mod h1:Y4YMaQmXwGQZoFaVFk4YpCt4FLQMYKZe9oeV/f4MSno=
++golang.org/x/tools v0.0.0-20180917221912-90fa682c2a6e/go.mod h1:n7NCudcB/nEzxVGmLbDWY5pfWTLqBcC2KZ6jyYvM4mQ=
+ golang.org/x/tools v0.51.0 h1:k4Xc/1Om9jwkBJBo4NVLMSARBoWtK10mx+W5BnXCeAI=
+ golang.org/x/tools v0.51.0/go.mod h1:9eEncMayCV6zRMGhR5eZEC2iBx98qWcF1HZ9Z7wJOoA=
+ golang.org/x/tools/go/expect v0.1.1-deprecated h1:jpBZDwmgPhXsKZC6WhL20P4b/wmnpsEAGHaNy0n/rJM=
+diff --git a/core/internal/controlplane/client.go b/core/internal/controlplane/client.go
+index 95e9812..0c3854b 100644
+--- a/core/internal/controlplane/client.go
++++ b/core/internal/controlplane/client.go
+@@ -4,6 +4,7 @@
+ package controlplane
+ 
+ import (
++	"bytes"
+ 	"context"
+ 	"fmt"
+ 	"io"
+@@ -14,6 +15,9 @@ import (
+ 	"time"
+ 
+ 	"github.com/armanlife/firefox-vpn-client/core/internal/resolver"
++	fhttp "github.com/bogdanfinn/fhttp"
++	tlsclient "github.com/bogdanfinn/tls-client"
++	"github.com/bogdanfinn/tls-client/profiles"
+ )
+ 
+ const (
+@@ -74,6 +78,64 @@ func Do(req *http.Request) (*http.Response, error) {
+ 	return client.Do(req)
+ }
+ 
++// DoOAuth uses a complete browser HTTP/2 and TLS profile for Firefox
++// Accounts' OAuth endpoint. Fastly rejects the normal Go client with HTTP
++// 406 on affected networks. Explicit API relays and test transports keep
++// their configured behavior.
++func DoOAuth(req *http.Request) (*http.Response, error) {
++	if client.Transport != defaultTransport {
++		return client.Do(req)
++	}
++	if req.URL.Hostname() != "api.accounts.firefox.com" || req.URL.Path != "/v1/oauth/token" {
++		return client.Do(req)
++	}
++	var body []byte
++	var err error
++	if req.Body != nil {
++		body, err = io.ReadAll(req.Body)
++		if err != nil {
++			return nil, err
++		}
++	}
++	browserReq, err := fhttp.NewRequestWithContext(req.Context(), req.Method, req.URL.String(), bytes.NewReader(body))
++	if err != nil {
++		return nil, err
++	}
++	for name, values := range req.Header {
++		browserReq.Header[name] = append([]string(nil), values...)
++	}
++	browserReq.Header.Set("User-Agent", "V2Dex-Fox/0.3.0")
++	if cookies := client.Jar.Cookies(req.URL); len(cookies) > 0 {
++		for _, cookie := range cookies {
++			browserReq.AddCookie(&fhttp.Cookie{Name: cookie.Name, Value: cookie.Value})
++		}
++	}
++	browserClient, err := tlsclient.NewHttpClient(tlsclient.NewNoopLogger(),
++		tlsclient.WithTimeoutSeconds(30),
++		tlsclient.WithClientProfile(profiles.Firefox_132),
++		tlsclient.WithNotFollowRedirects())
++	if err != nil {
++		return nil, err
++	}
++	browserResp, err := browserClient.Do(browserReq)
++	if err != nil {
++		return nil, err
++	}
++	responseHeader := make(http.Header, len(browserResp.Header))
++	for name, values := range browserResp.Header {
++		responseHeader[name] = append([]string(nil), values...)
++	}
++	resp := &http.Response{
++		Status: browserResp.Status, StatusCode: browserResp.StatusCode,
++		Proto: browserResp.Proto, ProtoMajor: browserResp.ProtoMajor,
++		ProtoMinor: browserResp.ProtoMinor, Header: responseHeader,
++		Body: browserResp.Body, ContentLength: browserResp.ContentLength,
++		Request: req,
++	}
++	client.Jar.SetCookies(req.URL, resp.Cookies())
++	return resp, nil
++}
++
+ // SetCookies stores cookies for u in the shared client's cookie jar.
+ func SetCookies(u *url.URL, cookies []*http.Cookie) {
+ 	client.Jar.SetCookies(u, cookies)
+diff --git a/core/internal/fxa/challenge.go b/core/internal/fxa/challenge.go
+index 825aa0c..1ac4245 100644
+--- a/core/internal/fxa/challenge.go
++++ b/core/internal/fxa/challenge.go
+@@ -441,7 +441,11 @@ func contextWithMinDeadline(ctx context.Context, d time.Duration) (context.Conte
+ 	go func() {
+ 		select {
+ 		case <-ctx.Done():
+-			cancel()
++			// A shorter caller deadline is the reason this context was
++			// extended. Still honor an explicit user cancellation.
++			if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
++				cancel()
++			}
+ 		case <-watcherDone:
+ 		}
+ 	}()
+diff --git a/core/internal/fxa/challenge_e2e_test.go b/core/internal/fxa/challenge_e2e_test.go
+index 7026472..411ecfb 100644
+--- a/core/internal/fxa/challenge_e2e_test.go
++++ b/core/internal/fxa/challenge_e2e_test.go
+@@ -2,7 +2,10 @@ package fxa
+ 
+ import (
+ 	"context"
++	"github.com/armanlife/firefox-vpn-client/core/internal/controlplane"
++	"net/http"
+ 	"os"
++	"strings"
+ 	"testing"
+ )
+ 
+@@ -27,3 +30,28 @@ func TestSolveFastlyChallengeE2E(t *testing.T) {
+ 	}
+ 	t.Logf("dummy login result: %v", err)
+ }
++
++// This verifies that an invalid refresh token reaches Firefox Accounts
++// instead of being rejected by Fastly's Go-client filter.
++func TestOAuthTransportE2E(t *testing.T) {
++	if os.Getenv("FXA_E2E") != "1" {
++		t.Skip("set FXA_E2E=1")
++	}
++	req, _ := http.NewRequest("POST", "https://api.accounts.firefox.com/v1/oauth/token", strings.NewReader(`{"client_id":"5882386c6d801776","grant_type":"refresh_token","refresh_token":"invalid","scope":"profile https://identity.mozilla.com/apps/vpn"}`))
++	req.Header.Set("Content-Type", "application/json")
++	req.Header.Set("Accept", "*/*")
++	resp, e := controlplane.DoOAuth(req)
++	if e != nil {
++		t.Fatalf("raw oauth transport: %v", e)
++	}
++	resp.Body.Close()
++	if resp.StatusCode != http.StatusBadRequest {
++		t.Fatalf("dummy OAuth request got HTTP %d, want FxA origin's 400", resp.StatusCode)
++	}
++	t.Logf("raw OAuth status=%d remote protocol=%s", resp.StatusCode, resp.Proto)
++	_, err := fxaRefreshToken(context.Background(), "invalid")
++	if err == nil || strings.Contains(err.Error(), "HTTP 406") {
++		t.Fatalf("OAuth request did not reach Firefox Accounts: %v", err)
++	}
++	t.Logf("dummy refresh reached origin: %v", err)
++}
+diff --git a/core/internal/fxa/fxa.go b/core/internal/fxa/fxa.go
+index 82cab7d..eb5f0e3 100644
+--- a/core/internal/fxa/fxa.go
++++ b/core/internal/fxa/fxa.go
+@@ -143,7 +143,12 @@ func fxaDo(ctx context.Context, newRequest func() (*http.Request, error)) (*http
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		resp, err := controlplane.Do(req)
++		var resp *http.Response
++		if req.URL.Path == "/v1/oauth/token" {
++			resp, err = controlplane.DoOAuth(req)
++		} else {
++			resp, err = controlplane.Do(req)
++		}
+ 		if err != nil {
+ 			return nil, err
+ 		}
