@@ -473,45 +473,16 @@ public final class SingboxRuntime: @unchecked Sendable {
         try stopIfNeeded(cleanupStaleProcesses: false)
     }
 
-    @discardableResult
-    public func enableRouterSocksProxy(port: Int) throws -> String {
-        try stopIfNeeded(cleanupStaleProcesses: false)
-        let routerHost = try proxyController.enableRouterSocksProxySettings(port: port)
-        stateQueue.sync {
-            self.process = nil
-            self.elevatedPID = nil
-            self.elevatedLogPath = nil
-            self.xrayLogPath = nil
-            self.connecting = false
-            self.mode = .full
-            self.backend = .systemProxy
-            self.lastError = nil
-            self.lastConnectedAt = Date()
-            self.proxiedAppBundleIDs = []
-            self.unsupportedPerAppBundleIDs = []
-        }
-        return routerHost
+    public func activeRouterSocksTarget(connection: RouterConnection = .automatic) throws -> RouterSocksTarget {
+        try proxyController.activeRouterSocksTarget(connection: connection)
+    }
+
+    public func enableRouterSocksProxy(target: RouterSocksTarget, port: Int, connection: RouterConnection = .automatic) throws {
+        try proxyController.enableRouterSocksProxySettings(target: target, port: port, connection: connection)
     }
 
     public func disableRouterSocksProxy() throws {
-        var cleanupErrors: [String] = []
-        cleanupManagedSystemProxySettings(errors: &cleanupErrors)
-        do {
-            try proxyController.disableRouterSocksProxySettings()
-        } catch {
-            cleanupErrors.append(error.localizedDescription)
-        }
-        stateQueue.sync {
-            self.process = nil
-            self.elevatedPID = nil
-            self.elevatedLogPath = nil
-            self.connecting = false
-            self.proxiedAppBundleIDs = []
-            self.unsupportedPerAppBundleIDs = []
-        }
-        if !cleanupErrors.isEmpty {
-            throw SingboxRuntimeError.cleanupFailed(reason: cleanupErrors.joined(separator: "\n"))
-        }
+        try proxyController.disableRouterSocksProxySettings()
     }
 
     private func stopIfNeeded(cleanupStaleProcesses: Bool) throws {

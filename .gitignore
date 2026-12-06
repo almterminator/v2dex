@@ -31,3 +31,9 @@ android/local.properties
 
 # Generated audits/build products are local; existing tracked releases remain tracked.
 .build-artifacts/
+
+# Windows build output and private runtime state
+windows/**/bin/
+windows/**/obj/
+windows/artifacts/
+**/windows-state.dpapi

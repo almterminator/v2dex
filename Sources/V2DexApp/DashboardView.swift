@@ -510,7 +510,8 @@ struct DashboardView: View {
             .frame(width: 66, height: 34)
         }
         .buttonStyle(.plain)
-        .help("Router SOCKS")
+        .help("Router SOCKS · active Wi-Fi or USB")
+        .accessibilityLabel("Router SOCKS")
     }
 
     private var powerControl: some View {
@@ -541,10 +542,10 @@ struct DashboardView: View {
 
     private var pingControl: some View {
         Button {
-            if store.connectionSource == "fox" { store.pingFox() } else { store.runLatencyTest() }
+            if store.connectionSource == "fox" { store.pingFoxConnection() } else { store.runLatencyTest() }
         } label: {
             HStack(spacing: 8) {
-                if store.pinging {
+                if store.connectionPinging {
                     ProgressView()
                         .controlSize(.small)
                         .tint(Theme.currentAccent(store))
@@ -553,9 +554,9 @@ struct DashboardView: View {
                         .font(.system(size: 22, weight: .black))
                         .foregroundStyle(Theme.currentAccent(store))
                 }
-                Text(store.lastPingMs.map { "\($0)" } ?? "--")
+                Text(store.connectionPingMs.map { "\($0)" } ?? "--")
                     .font(.system(size: 20, weight: .black, design: .rounded))
-                    .foregroundStyle(store.lastPingMs.map(pingColor) ?? Theme.currentAccent(store))
+                    .foregroundStyle(store.connectionPingMs.map(pingColor) ?? Theme.currentAccent(store))
                     .lineLimit(1)
                     .minimumScaleFactor(0.62)
                 Text("ms")
@@ -567,6 +568,7 @@ struct DashboardView: View {
         .buttonStyle(.plain)
         .frame(width: 126, alignment: .trailing)
         .help("Ping")
+        .disabled(store.connectionPinging || store.tunnel.connecting)
     }
 
     private var importSheet: some View {
@@ -665,7 +667,7 @@ struct DashboardView: View {
                     Text("Router SOCKS")
                         .font(.system(size: 14, weight: .black, design: .rounded))
                         .foregroundStyle(.white)
-                    Text("Auto gateway · SOCKS 43080")
+                    Text("\(store.routerConnection.title) · SOCKS \(String(store.routerSocksPort))")
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .foregroundStyle(.white.opacity(0.55))
                 }
@@ -673,6 +675,44 @@ struct DashboardView: View {
             .toggleStyle(.switch)
             .tint(Theme.currentAccent(store))
             .disabled(store.connectionSource == "fox" || store.tunnel.connected || store.tunnel.connecting)
+
+            VStack(alignment: .leading, spacing: 9) {
+                Text("Router connection")
+                    .foregroundStyle(.white.opacity(0.55))
+                HStack(spacing: 14) {
+                    ForEach(RouterConnection.allCases, id: \.self) { connection in
+                        Toggle(connection.title, isOn: Binding(
+                            get: { store.routerConnection == connection },
+                            set: { if $0 { store.setRouterConnection(connection) } }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .tint(Theme.currentAccent(store))
+                        .accessibilityLabel("Router connection \(connection.title)")
+                        .accessibilityIdentifier("router-connection-\(connection.rawValue)")
+                    }
+                }
+            }
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white)
+            .disabled(store.tunnel.connecting)
+
+            HStack(spacing: 18) {
+                Text("Port")
+                    .foregroundStyle(.white.opacity(0.55))
+                ForEach(AppStore.routerSocksPorts, id: \.self) { port in
+                    Toggle(String(port), isOn: Binding(
+                        get: { store.routerSocksPort == port },
+                        set: { if $0 { store.setRouterSocksPort(port) } }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .tint(Theme.currentAccent(store))
+                    .accessibilityLabel("Router SOCKS port \(String(port))")
+                    .accessibilityIdentifier("router-socks-port-\(port)")
+                }
+            }
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white)
+            .disabled(store.tunnel.connecting)
         }
         .padding(18)
         .frame(width: 300)

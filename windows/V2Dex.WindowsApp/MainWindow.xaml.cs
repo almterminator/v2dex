@@ -1,370 +1,192 @@
+using System.Net.Http;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
+using System.Windows.Media;
 using V2Dex.Windows;
 
 namespace V2Dex.WindowsApp;
 
 public partial class MainWindow : Window
 {
-    private readonly V2DexWindowsBridge bridge = new();
     private readonly AppState state = new();
-    private readonly JsonSerializerOptions jsonOptions = new() { PropertyNameCaseInsensitive = true, WriteIndented = true };
-    private readonly string statePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "V2Dex",
-        "windows-state.json"
-    );
-
+    private AppPreferences preferences = new();
+    private readonly V2DexWindowsBridge importer = new();
+    private readonly LocalEngine engine = new(AppPreferences.Root);
+    private readonly FoxClient fox = new(Path.Combine(AppPreferences.Root,"Fox"));
+    private readonly ObservableCollection<FoxLocation> countries = [];
+    private bool foxMode, busy, measuring, closing, mayClose, sorting, settingsReady;
     public MainWindow()
     {
-        InitializeComponent();
-        DataContext = state;
-        Loaded += (_, _) => LoadState();
+        InitializeComponent(); DataContext=state; FoxList.ItemsSource=countries;
+        Loaded+=(_,_)=>{
+            try { engine.RecoverProxy();preferences=AppPreferences.Load();settingsReady=true;foreach(var p in preferences.Profiles)state.Profiles.Add(p);state.ActiveProfile=state.Profiles.FirstOrDefault(p=>p.Id==preferences.ActiveId)??state.Profiles.FirstOrDefault();RouterToggle.IsChecked=preferences.Router;state.StatusLine="Ready"; }
+            catch(Exception e){state.StatusLine="Startup: "+e.Message;}
+        };
+        Closing+=OnClosing;
+        var timer=new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromSeconds(2) };
+        timer.Tick+=async(_,_)=>{if(state.Connected&&!busy&&!engine.Running){await Disconnect();state.StatusLine="The local engine stopped. Previous proxy settings restored.";}};timer.Start();
     }
-
-    private void WindowDragMouseDown(object sender, MouseButtonEventArgs e)
+    private void Save()
     {
-        if (e.ChangedButton == MouseButton.Left)
-        {
-            DragMove();
-        }
+        if(!settingsReady)return;
+        preferences.Profiles=state.Profiles.ToList();preferences.ActiveId=state.ActiveProfile?.Id;preferences.Router=RouterToggle.IsChecked==true;preferences.Save();
     }
-
-    private async void ImportClick(object sender, RoutedEventArgs e)
+    private void SetBusy(bool value)
     {
-        var dialog = new ImportDialog { Owner = this };
-        if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.ImportText))
-        {
-            return;
-        }
-
+        busy=value;state.Connecting=value;ProxyTab.IsEnabled=FoxTab.IsEnabled=!value&&!state.Connected; RouterToggle.IsEnabled=!foxMode&&!value&&!state.Connected;
+        Power.IsEnabled=!value;ProfilesList.IsEnabled=FoxList.IsEnabled=FastestButton.IsEnabled=LocationButton.IsEnabled=!value&&!state.Connected;
+        Power.Background=new SolidColorBrush(state.Connected?Color.FromRgb(40,160,110):foxMode?Color.FromRgb(184,78,24):Color.FromRgb(98,64,190));
+    }
+    private async void PowerClick(object sender,RoutedEventArgs e)
+    {
+        if(busy)return;if(state.Connected){await Disconnect();return;}SetBusy(true);
         try
         {
-            state.StatusLine = "Importing config...";
-            var json = await bridge.ImportFromUri(dialog.ImportText.Trim());
-            var payload = JsonSerializer.Deserialize<ImportPayload>(json, jsonOptions);
-            if (payload?.nodes.Length is null or 0)
+            ProxyNode node;
+            if(foxMode)
             {
-                state.StatusLine = "No supported config found";
-                return;
+                state.StatusLine="Connecting Fox…";
+                await fox.ConnectAsync(preferences.FoxFastest?"fastest":preferences.FoxCountry);
+                node=new(){protocol="socks5",server="127.0.0.1",port=FoxClient.ProxyPort};
             }
-
-            foreach (var node in payload.nodes)
+            else if(RouterToggle.IsChecked==true)
             {
-                var profile = new ProfileItem
-                {
-                    Node = node,
-                    Title = string.IsNullOrWhiteSpace(node.name) ? $"{node.protocol.ToUpperInvariant()} {node.server}" : node.name,
-                    CountryCode = InferCountryCode($"{node.name} {node.server}")
-                };
-                state.Profiles.Insert(0, profile);
+                var host=string.IsNullOrWhiteSpace(preferences.RouterHost)?LocalEngine.RouterGateway():preferences.RouterHost;
+                node=new(){protocol="socks5",server=host,port=preferences.RouterPort};state.StatusLine=$"Connecting router {host}:{preferences.RouterPort}…";
             }
-
-            SelectProfile(state.Profiles[0]);
-            state.StatusLine = $"Imported {payload.nodes.Length} config(s)";
-            SaveState();
+            else node=state.ActiveProfile?.Node??throw new InvalidOperationException("Import and select a configuration first.");
+            await engine.ConnectAsync(node);state.Connected=true;state.StatusLine=foxMode?"Fox connected":$"Connected · {node.server}:{node.port}";
+            state.LastPingText=$"{await engine.ProbeAsync()} ms";
         }
-        catch (Exception error)
+        catch(Exception ex)
         {
-            state.StatusLine = $"Import failed: {error.Message}";
+            await engine.DisconnectAsync();try{await fox.OffAsync();}catch{}
+            state.Connected=false;state.StatusLine="Connect failed: "+ex.Message;
         }
+        finally{SetBusy(false);}
     }
-
-    private async void PowerClick(object sender, RoutedEventArgs e)
+    private async Task Disconnect()
     {
-        if (state.Connecting)
-        {
-            return;
-        }
-
-        if (state.Connected)
-        {
-            await DisconnectAsync();
-            return;
-        }
-
-        await ConnectAsync();
+        SetBusy(true);
+        try{await engine.DisconnectAsync();try{await fox.OffAsync();}catch{}state.Connected=false;state.LastPingText="— ms";state.StatusLine="Disconnected · previous proxy settings restored";}
+        catch(Exception e){state.StatusLine="Disconnect: "+e.Message;}
+        finally{SetBusy(false);}
     }
-
-    private async Task ConnectAsync()
+    private async void OnClosing(object? sender,CancelEventArgs e)
     {
-        if (state.ActiveProfile?.Node is not { } node)
-        {
-            state.StatusLine = "No config selected";
-            return;
-        }
-
+        if(mayClose)return;e.Cancel=true;if(closing)return;closing=true;
+        try{SetBusy(true);await engine.DisconnectAsync();try{await fox.OffAsync();}catch{}await fox.DisposeAsync();Save();mayClose=true;Close();}
+        catch(Exception error){closing=false;MessageBox.Show(this,error.Message,"Unable to restore proxy settings");}
+    }
+    private async void ImportClick(object sender,RoutedEventArgs e)
+    {
+        var dialog=new TextDialog("Import configurations","Paste SOCKS5, HTTP, HTTPS or VLESS links. One per line.","",true){Owner=this};
+        if(dialog.ShowDialog()!=true)return;
         try
         {
-            state.Connecting = true;
-            state.StatusLine = "Starting local proxy...";
-            var config = SingBoxConfigFactory.Build(node);
-            var snapshot = await bridge.StartTunnel(config, "full", "[]");
-            state.Connected = snapshot.connected;
-            state.StatusLine = snapshot.connected ? $"Connected via {state.ActiveProfile.Title}" : snapshot.lastError ?? "Connect failed";
-
-            if (snapshot.connected)
+            var text=dialog.Value.Trim();
+            if(Uri.TryCreate(text,UriKind.Absolute,out var url)&&url.Scheme is "http" or "https"&&url.AbsolutePath!="/")
             {
-                await RefreshExitInfoAsync();
-                await PingActiveAsync();
+                using var client=new HttpClient{Timeout=TimeSpan.FromSeconds(20)};
+                using var response=await client.GetAsync(url,HttpCompletionOption.ResponseHeadersRead);response.EnsureSuccessStatusCode();
+                if(response.Content.Headers.ContentLength>2*1024*1024)throw new IOException("Subscription is too large.");
+                using var stream=await response.Content.ReadAsStreamAsync();using var memory=new MemoryStream();var buffer=new byte[8192];int count;
+                while((count=await stream.ReadAsync(buffer))>0){if(memory.Length+count>2*1024*1024)throw new IOException("Subscription is too large.");memory.Write(buffer,0,count);}text=Encoding.UTF8.GetString(memory.ToArray());
+                if(!text.Contains("://"))text=Encoding.UTF8.GetString(Convert.FromBase64String(text.Trim()));
             }
-        }
-        catch (Exception error)
-        {
-            state.Connected = false;
-            state.StatusLine = $"Connect failed: {error.Message}";
-        }
-        finally
-        {
-            state.Connecting = false;
-        }
+            var payload=JsonSerializer.Deserialize<ImportPayload>(await importer.ImportFromUri(text))!;
+            foreach(var node in payload.nodes)state.Profiles.Add(new(){Node=node,Title=node.name});
+            state.ActiveProfile??=state.Profiles.FirstOrDefault();Save();state.StatusLine=$"Imported {payload.nodes.Length} configurations";
+        }catch(Exception error){state.StatusLine="Import: "+error.Message;}
     }
-
-    private async Task DisconnectAsync()
+    private async void PingClick(object sender,RoutedEventArgs e)
     {
+        if(busy)return;
+        if(state.Connected)
+        {
+            PingButton.IsEnabled=false;
+            try{state.LastPingText=$"{await engine.ProbeAsync()} ms";}catch{state.LastPingText="Timeout";}
+            finally{PingButton.IsEnabled=true;}return;
+        }
+        if(foxMode){await MeasureFox();return;}
+        if(state.ActiveProfile!=null)await PingProfile(state.ActiveProfile);
+    }
+    private async Task PingProfile(ProfileItem profile)
+    {
+        profile.Pinging=true;
+        try{var latency=await LocalEngine.ProbeNodeAsync(profile.Node);profile.LatencyMs=latency;state.LastPingText=$"{latency} ms";}
+        catch{profile.LatencyMs=9999;}finally{profile.Pinging=false;}
+    }
+    private async void PingAllClick(object sender,RoutedEventArgs e)
+    {
+        if(busy)return;PingAllButton.IsEnabled=false;
+        try{foreach(var p in state.Profiles.ToArray())await PingProfile(p);}
+        finally{PingAllButton.IsEnabled=true;}
+    }
+    private async void FoxTabClick(object sender,RoutedEventArgs e)
+    {
+        if(state.Connected||busy)return;foxMode=true;ApplyMode();
         try
         {
-            state.Connecting = true;
-            state.StatusLine = "Disconnecting...";
-            await bridge.StopTunnel();
-            state.Connected = false;
-            state.CountryText = "Proxy";
-            state.StatusLine = "Disconnected. Windows proxy is off.";
-        }
-        catch (Exception error)
-        {
-            state.StatusLine = $"Disconnect warning: {error.Message}";
-        }
-        finally
-        {
-            state.Connecting = false;
-        }
+            state.StatusLine="Loading Fox…";var locations=await fox.LocationsAsync();countries.Clear();foreach(var l in locations)countries.Add(l);
+            var status=await fox.RequestAsync("status");AccountStatus.Text=((int?)status["accounts"]?["total"]??0)>0?"Firefox account ready":"Sign in to Firefox to connect";
+            state.StatusLine="Fox ready · runs on this computer";
+        }catch(Exception error){state.StatusLine="Fox: "+error.Message;}
     }
-
-    private async void PingAllClick(object sender, RoutedEventArgs e)
+    private void ProxyTabClick(object sender,RoutedEventArgs e){if(state.Connected||busy)return;foxMode=false;ApplyMode();}
+    private void ApplyMode()
     {
-        if (state.Profiles.Count == 0)
-        {
-            state.StatusLine = "No saved configs to ping.";
-            return;
-        }
-
-        state.StatusLine = "Pinging saved configs...";
-        foreach (var profile in state.Profiles)
-        {
-            profile.Pinging = true;
-        }
-
-        foreach (var profile in state.Profiles.ToArray())
-        {
-            await PingProfileAsync(profile);
-            SortProfilesByLatency();
-        }
-
-        state.StatusLine = "Ping all complete.";
-        SaveState();
+        ProxyPanel.Visibility=foxMode?Visibility.Collapsed:Visibility.Visible;FoxPanel.Visibility=foxMode?Visibility.Visible:Visibility.Collapsed;
+        Resources["Accent"]=new SolidColorBrush(foxMode?Color.FromRgb(255,137,65):Color.FromRgb(165,139,255));
+        RouterToggle.IsEnabled=!foxMode&&!state.Connected;Title="V2Dex · "+(foxMode?"Fox":"Proxies");
+        FastestButton.FontWeight=preferences.FoxFastest?FontWeights.Bold:FontWeights.Normal;LocationButton.FontWeight=!preferences.FoxFastest?FontWeights.Bold:FontWeights.Normal;
+        SetBusy(busy);
     }
-
-    private async Task PingActiveAsync()
+    private async void FoxPingClick(object sender,RoutedEventArgs e)=>await MeasureFox();
+    private async Task MeasureFox()
     {
-        if (state.ActiveProfile is not { } profile)
-        {
-            return;
-        }
-        await PingProfileAsync(profile);
-        state.LastPingText = profile.LatencyMs is null || profile.LatencyMs > 850 ? "TO ms" : $"{profile.LatencyMs} ms";
+        if(measuring)return;measuring=true;FoxPingButton.IsEnabled=false;
+        foreach(var l in countries)l.Pending=true;
+        SortCountries();
+        try{await fox.MeasureAsync(countries.ToArray(),_=>{SortCountries();return Task.CompletedTask;});state.StatusLine="Fox delays updated";}
+        catch(Exception error){state.StatusLine="Fox ping: "+error.Message;}
+        finally{foreach(var l in countries)l.Pending=false;SortCountries();FoxPingButton.IsEnabled=true;measuring=false;}
     }
-
-    private async Task PingProfileAsync(ProfileItem profile)
+    private void SortCountries()
     {
-        try
-        {
-            profile.Pinging = true;
-            var json = JsonSerializer.Serialize(profile.Node, jsonOptions);
-            var result = await bridge.TestServerConnection(json);
-            profile.LatencyMs = result.latencyMs;
-            profile.CountryCode ??= InferCountryCode($"{profile.Title} {profile.Node.server}");
-        }
-        catch
-        {
-            profile.LatencyMs = 9999;
-        }
-        finally
-        {
-            profile.Pinging = false;
-        }
+        var sorted=countries.OrderBy(l=>l.Pending?1:!string.IsNullOrEmpty(l.Error)?2:l.Latency>0?0:1).ThenBy(l=>l.Pending?int.MaxValue:l.Latency??int.MaxValue).ThenBy(l=>l.Name).ToArray();
+        sorting=true;try{for(var i=0;i<sorted.Length;i++){var index=countries.IndexOf(sorted[i]);if(index!=i)countries.Move(index,i);}}finally{sorting=false;}
     }
-
-    private async Task RefreshExitInfoAsync()
+    private void CountrySelected(object sender,SelectionChangedEventArgs e)
     {
-        try
-        {
-            var info = await bridge.GetTunnelIpInfo();
-            state.CountryText = string.IsNullOrWhiteSpace(info.country) ? info.countryCode ?? "Proxy" : info.country;
-            if (state.ActiveProfile is not null && !string.IsNullOrWhiteSpace(info.countryCode))
-            {
-                state.ActiveProfile.CountryCode = info.countryCode;
-            }
-        }
-        catch
-        {
-            state.CountryText = "Proxy";
-        }
+        if(!sorting&&!busy&&!state.Connected&&FoxList.SelectedItem is FoxLocation l){preferences.FoxCountry=l.Code;preferences.FoxFastest=false;Save();ApplyMode();}
     }
-
-    private void ProfileSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void FastestClick(object sender,RoutedEventArgs e){preferences.FoxFastest=true;Save();ApplyMode();}
+    private void LocationClick(object sender,RoutedEventArgs e){preferences.FoxFastest=false;Save();ApplyMode();}
+    private async void AccountClick(object sender,RoutedEventArgs e)
     {
-        if (((ListBox)sender).SelectedItem is ProfileItem profile)
-        {
-            SelectProfile(profile);
-        }
+        var dialog=new FoxLoginDialog(fox,preferences.Email){Owner=this};dialog.ShowDialog();preferences.Email=dialog.Email;Save();
+        try{var s=await fox.RequestAsync("status");AccountStatus.Text=((int?)s["accounts"]?["total"]??0)>0?"Firefox account ready":"Sign in to Firefox";}catch{}
     }
-
-    private void ConnectionClick(object sender, RoutedEventArgs e)
+    private void RouterToggleClick(object sender,RoutedEventArgs e){if(foxMode||state.Connected||busy){RouterToggle.IsChecked=preferences.Router;return;}Save();state.StatusLine=RouterToggle.IsChecked==true?$"Router SOCKS selected · port {preferences.RouterPort}":"Saved configurations selected";}
+    private void ConnectionClick(object sender,RoutedEventArgs e)
     {
-        MessageBox.Show(
-            this,
-            "HTTP/SOCKS local proxy: 127.0.0.1:2080\nWindows system proxy is enabled while connected.",
-            "Connection",
-            MessageBoxButton.OK,
-            MessageBoxImage.Information
-        );
+        if(state.Connected||busy){MessageBox.Show(this,"Disconnect before changing the router address or port.\nLocal HTTP: 127.0.0.1:2081\nLocal SOCKS5: 127.0.0.1:2082","Connection");return;}
+        var dialog=new RouterDialog(preferences.RouterHost,preferences.RouterPort){Owner=this};if(dialog.ShowDialog()==true){preferences.RouterHost=dialog.Host;preferences.RouterPort=dialog.Port;Save();state.StatusLine=$"Router SOCKS port saved: {preferences.RouterPort}";}
     }
-
-    private void RouterToggleClick(object sender, RoutedEventArgs e)
+    private void RenameClick(object sender,RoutedEventArgs e)
     {
-        RouterToggle.IsChecked = false;
-        state.StatusLine = "Router SOCKS mode is not enabled in the Windows backend yet.";
+        if((sender as FrameworkElement)?.DataContext is not ProfileItem p)return;var d=new TextDialog("Rename configuration","Name",p.Title){Owner=this};
+        if(d.ShowDialog()==true&&!string.IsNullOrWhiteSpace(d.Value)){p.Title=d.Value.Trim();ProfilesList.Items.Refresh();Save();}
     }
-
-    private void SelectProfile(ProfileItem profile)
+    private void DeleteClick(object sender,RoutedEventArgs e)
     {
-        foreach (var item in state.Profiles)
-        {
-            item.Selected = item == profile;
-        }
-
-        state.ActiveProfile = profile;
-        state.LastPingText = profile.LatencyMs is null || profile.LatencyMs > 850 ? "-- ms" : $"{profile.LatencyMs} ms";
-        state.StatusLine = $"Selected {profile.Title}";
-    }
-
-    private void SortProfilesByLatency()
-    {
-        var sorted = state.Profiles
-            .OrderBy(item => item.LatencyMs is null ? 8000 : item.LatencyMs > 850 ? 9999 : item.LatencyMs)
-            .ToList();
-
-        state.Profiles.Clear();
-        foreach (var item in sorted)
-        {
-            state.Profiles.Add(item);
-        }
-    }
-
-    private void LoadState()
-    {
-        try
-        {
-            if (!File.Exists(statePath))
-            {
-                return;
-            }
-
-            var profiles = JsonSerializer.Deserialize<ProfileItem[]>(File.ReadAllText(statePath), jsonOptions) ?? [];
-            foreach (var profile in profiles)
-            {
-                state.Profiles.Add(profile);
-            }
-
-            if (state.Profiles.Count > 0)
-            {
-                SelectProfile(state.Profiles[0]);
-            }
-        }
-        catch
-        {
-            state.StatusLine = "Saved configs could not be loaded";
-        }
-    }
-
-    private void SaveState()
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(statePath)!);
-        File.WriteAllText(statePath, JsonSerializer.Serialize(state.Profiles.ToArray(), jsonOptions));
-    }
-
-    private static string? InferCountryCode(string value)
-    {
-        var lower = value.ToLowerInvariant();
-        if (lower.Contains("usa") || lower.Contains("united states") || lower.Contains("america")) return "US";
-        if (lower.Contains("canada")) return "CA";
-        if (lower.Contains("germany") || lower.Contains("deutschland")) return "DE";
-        if (lower.Contains("iran")) return "IR";
-        if (lower.Contains("france")) return "FR";
-        if (lower.Contains("turkey")) return "TR";
-        if (lower.Contains("netherlands")) return "NL";
-        if (lower.Contains("uk") || lower.Contains("united kingdom")) return "GB";
-        return null;
-    }
-}
-
-public sealed class ImportDialog : Window
-{
-    private readonly TextBox textBox = new()
-    {
-        AcceptsReturn = true,
-        TextWrapping = TextWrapping.Wrap,
-        MinHeight = 180,
-        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-        Background = System.Windows.Media.Brushes.Black,
-        Foreground = System.Windows.Media.Brushes.White,
-        BorderThickness = new Thickness(0),
-        Padding = new Thickness(12),
-        FontFamily = new System.Windows.Media.FontFamily("Consolas")
-    };
-
-    public string ImportText => textBox.Text;
-
-    public ImportDialog()
-    {
-        Title = "Import Config";
-        Width = 460;
-        Height = 340;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(9, 10, 24));
-
-        var root = new Grid { Margin = new Thickness(22) };
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        root.Children.Add(new TextBlock
-        {
-            Text = "Import Config",
-            Foreground = System.Windows.Media.Brushes.White,
-            FontSize = 24,
-            FontWeight = FontWeights.Black,
-            Margin = new Thickness(0, 0, 0, 14)
-        });
-
-        Grid.SetRow(textBox, 1);
-        root.Children.Add(textBox);
-
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
-        var cancel = new Button { Content = "Cancel", Width = 88, Height = 36, Margin = new Thickness(0, 0, 10, 0) };
-        cancel.Click += (_, _) => DialogResult = false;
-        var import = new Button { Content = "Import", Width = 88, Height = 36 };
-        import.Click += (_, _) => DialogResult = true;
-        actions.Children.Add(cancel);
-        actions.Children.Add(import);
-        Grid.SetRow(actions, 2);
-        root.Children.Add(actions);
-
-        Content = root;
+        if(state.Connected||busy)return;
+        if((sender as FrameworkElement)?.DataContext is ProfileItem p&&MessageBox.Show(this,$"Remove {p.Title}?","Remove configuration",MessageBoxButton.YesNo)==MessageBoxResult.Yes){state.Profiles.Remove(p);if(state.ActiveProfile==p)state.ActiveProfile=state.Profiles.FirstOrDefault();Save();}
     }
 }

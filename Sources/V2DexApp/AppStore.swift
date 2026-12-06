@@ -10,6 +10,7 @@ final class AppStore: ObservableObject {
     @Published var foxCountry = "US"
     @Published var foxLocations: [FoxLocation] = []
     @Published var foxPinging = false
+    @Published var foxPendingPingCodes: Set<String> = []
     @Published var foxLoading = false
     @Published var foxAccountReady = false
     @Published var foxAccountLine = "Sign in to Firefox"
@@ -32,6 +33,10 @@ final class AppStore: ObservableObject {
     @Published var statusLine = "Ready"
     @Published var configPreview = "{}"
     @Published var lastPingMs: Int?
+    @Published private var routerPingMs: Int?
+    @Published private var routerPinging = false
+    var connectionPingMs: Int? { routerSocksModeEnabled ? routerPingMs : lastPingMs }
+    var connectionPinging: Bool { routerSocksModeEnabled ? routerPinging : pinging }
     @Published var lastPingProfileID: String?
     @Published var pinging = false
     @Published var pingingAll = false
@@ -41,12 +46,18 @@ final class AppStore: ObservableObject {
     @Published var profilePingStates: [String: ProfilePingState] = [:]
     @Published var profileCountryCodes: [String: String] = [:]
     @Published var routerSocksModeEnabled = false
+    @Published private(set) var routerSocksPort = 43_080
+    @Published private(set) var routerConnection = RouterConnection.automatic
     @Published var fullSystemTunnelEnabled = false
     @Published var checkingOpenAIConnectivity = false
     @Published var openAIConnectivityLine = "OpenAI not checked"
     private var routerSocksProxyActive = false
+    private var routerSocksTask: Task<Void, Never>?
+    private var routerSocksTarget: RouterSocksTarget?
+    private var routerPingTask: Task<Void, Never>?
+    private static let routerProbeURL = "https://example.com/"
 
-    nonisolated private static let routerSocksPort = 43_080
+    nonisolated static let routerSocksPorts = [43_080, 10_808]
     nonisolated private static let fullTunnelHTTPPort = 2_091
     nonisolated private static let fullTunnelSocksPort = 2_092
     nonisolated private static let pingBatchSize = 3
@@ -78,6 +89,8 @@ final class AppStore: ObservableObject {
         var collapsedSubscriptionIDs: [String]?
         var profileCountryCodes: [String: String]?
         var routerSocksModeEnabled: Bool?
+        var routerSocksPort: Int?
+        var routerConnection: RouterConnection?
         var fullSystemTunnelEnabled: Bool?
     }
 
@@ -106,7 +119,7 @@ final class AppStore: ObservableObject {
     }
 
     func toggleConnection() {
-        if tunnel.connected || tunnel.connecting {
+        if tunnel.connected || tunnel.connecting || routerSocksProxyActive {
             disconnect()
         } else {
             connect()
@@ -200,7 +213,7 @@ final class AppStore: ObservableObject {
 
     func disconnect() {
         if foxConnected || foxConnectTask != nil { disconnectFox(); return }
-        if routerSocksProxyActive {
+        if routerSocksTask != nil || routerSocksProxyActive {
             disconnectRouterSocksProxy()
             return
         }
@@ -249,6 +262,24 @@ final class AppStore: ObservableObject {
         persistState()
     }
 
+    func setRouterSocksPort(_ port: Int) {
+        guard Self.routerSocksPorts.contains(port), port != routerSocksPort,
+              !tunnel.connecting else { return }
+        routerSocksPort = port
+        persistState()
+        if routerSocksTask != nil {
+            connectRouterSocksProxy()
+        }
+    }
+
+    func setRouterConnection(_ connection: RouterConnection) {
+        guard connection != routerConnection, !tunnel.connecting else { return }
+        routerConnection = connection
+        clearRouterPing()
+        persistState()
+        if routerSocksTask != nil { connectRouterSocksProxy() }
+    }
+
     func setFullSystemTunnelEnabled(_ enabled: Bool) {
         guard !tunnel.connected, !tunnel.connecting else { return }
         fullSystemTunnelEnabled = enabled
@@ -263,65 +294,99 @@ final class AppStore: ObservableObject {
     }
 
     private func connectRouterSocksProxy() {
+        routerSocksTask?.cancel()
+        clearRouterPing()
+        routerSocksTarget = nil
+        let port = routerSocksPort
+        let connection = routerConnection
         tunnel.connecting = true
         tunnel.lastError = nil
-        statusLine = "Detecting router gateway..."
+        statusLine = "Detecting active network…"
 
-        Task {
-            do {
-                let routerHost = try SingboxRuntime.shared.enableRouterSocksProxy(port: Self.routerSocksPort)
-                await MainActor.run {
-                    tunnel.connected = true
-                    tunnel.connecting = false
-                    tunnel.lastConnectedAt = Date()
-                    tunnel.lastError = nil
-                    tunnel.exitIP = nil
-                    tunnel.countryCode = nil
-                    tunnel.countryName = nil
-                    routerSocksProxyActive = true
-                    statusLine = "Wi-Fi SOCKS proxy: \(routerHost):\(Self.routerSocksPort)"
-                }
-            } catch {
-                await MainActor.run {
+        routerSocksTask = Task { [weak self] in
+            var hasConnected = false
+            let runtime = SingboxRuntime.shared
+            while !Task.isCancelled {
+                guard let self else { return }
+                do {
+                    let target = try runtime.activeRouterSocksTarget(connection: connection)
+                    if target != routerSocksTarget {
+                        clearRouterPing()
+                        routerSocksTarget = nil
+                        try runtime.disableRouterSocksProxy()
+                        routerSocksProxyActive = false
+                        tunnel.connected = false
+                        tunnel.connecting = true
+                        statusLine = "Testing SOCKS on \(target.service)…"
+
+                        _ = try await ConnectivityTester.testHTTPViaLocalProxy(
+                            url: Self.routerProbeURL, proxyHost: target.host, proxyPort: port, timeout: 5
+                        )
+                        try Task.checkCancellation()
+                        try runtime.enableRouterSocksProxy(target: target, port: port, connection: connection)
+                        routerSocksTarget = target
+                        hasConnected = true
+                        routerSocksProxyActive = true
+                        tunnel.connected = true
+                        tunnel.connecting = false
+                        tunnel.lastConnectedAt = Date()
+                        tunnel.lastError = nil
+                        tunnel.exitIP = nil
+                        tunnel.countryCode = nil
+                        tunnel.countryName = nil
+                        statusLine = "\(target.service) SOCKS: \(target.host):\(port)"
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    clearRouterPing()
+                    routerSocksTarget = nil
+                    var message = error.localizedDescription
+                    do {
+                        try runtime.disableRouterSocksProxy()
+                        routerSocksProxyActive = false
+                    } catch {
+                        message += " · " + error.localizedDescription
+                        routerSocksProxyActive = true
+                    }
                     tunnel.connected = false
-                    tunnel.connecting = false
-                    tunnel.lastError = error.localizedDescription
-                    routerSocksProxyActive = false
-                    statusLine = "Router SOCKS failed: \(error.localizedDescription)"
+                    tunnel.connecting = hasConnected
+                    tunnel.lastError = message
+                    statusLine = "Router SOCKS: \(message)"
+                    if !hasConnected {
+                        routerSocksTask = nil
+                        return
+                    }
                 }
+                try? await Task.sleep(for: .seconds(2))
             }
         }
     }
 
     private func disconnectRouterSocksProxy() {
-        tunnel.connecting = true
-        statusLine = "Turning off router SOCKS..."
+        routerSocksTask?.cancel()
+        routerSocksTask = nil
+        clearRouterPing()
+        routerSocksTarget = nil
+        tunnel.connected = false
+        tunnel.connecting = false
+        tunnel.exitIP = nil
+        tunnel.countryCode = nil
+        tunnel.countryName = nil
+        do {
+            try SingboxRuntime.shared.disableRouterSocksProxy()
+            routerSocksProxyActive = false
+            tunnel.lastError = nil
+            statusLine = "Router SOCKS proxy is off."
+        } catch {
+            routerSocksProxyActive = true
+            tunnel.lastError = error.localizedDescription
+            statusLine = "Router SOCKS cleanup warning: \(error.localizedDescription)"
+        }
+    }
 
-        Task {
-            do {
-                try SingboxRuntime.shared.disableRouterSocksProxy()
-                await MainActor.run {
-                    tunnel.connected = false
-                    tunnel.connecting = false
-                    tunnel.lastError = nil
-                    tunnel.exitIP = nil
-                    tunnel.countryCode = nil
-                    tunnel.countryName = nil
-                    routerSocksProxyActive = false
-                    statusLine = "Router SOCKS proxy is off."
-                }
-            } catch {
-                await MainActor.run {
-                    tunnel.connected = false
-                    tunnel.connecting = false
-                    tunnel.lastError = error.localizedDescription
-                    tunnel.exitIP = nil
-                    tunnel.countryCode = nil
-                    tunnel.countryName = nil
-                    routerSocksProxyActive = false
-                    statusLine = "Router SOCKS cleanup warning: \(error.localizedDescription)"
-                }
-            }
+    func restoreRouterProxyOnExit() {
+        if routerSocksTask != nil || routerSocksProxyActive {
+            disconnectRouterSocksProxy()
         }
     }
 
@@ -633,11 +698,48 @@ final class AppStore: ObservableObject {
     }
 
     func runLatencyTest() {
+        if routerSocksModeEnabled {
+            pingRouterConnection()
+            return
+        }
         guard let activeProfile else {
             statusLine = "No imported config yet."
             return
         }
         pingProfile(activeProfile)
+    }
+
+    private func clearRouterPing() {
+        routerPingTask?.cancel()
+        routerPingTask = nil
+        routerPingMs = nil
+        routerPinging = false
+    }
+
+    private func pingRouterConnection() {
+        guard !routerPinging, !tunnel.connecting else { return }
+        guard tunnel.connected, routerSocksProxyActive, let target = routerSocksTarget else {
+            statusLine = "Connect Router SOCKS first."
+            return
+        }
+        let port = routerSocksPort
+        routerPingMs = nil
+        routerPinging = true
+        routerPingTask = Task { [weak self] in
+            let probe = try? await ConnectivityTester.testHTTPViaLocalProxy(
+                url: Self.routerProbeURL, proxyHost: target.host, proxyPort: port, timeout: 8
+            )
+            guard let self, !Task.isCancelled else { return }
+            defer {
+                routerPinging = false
+                routerPingTask = nil
+            }
+            guard tunnel.connected, routerSocksTarget == target, routerSocksPort == port,
+                  (try? SingboxRuntime.shared.activeRouterSocksTarget(connection: routerConnection)) == target else { return }
+            routerPingMs = probe?.latencyMs
+            let result = probe.map { "\($0.latencyMs) ms" } ?? "Timeout"
+            statusLine = "\(target.service) SOCKS: \(target.host):\(port) · \(result)"
+        }
     }
 
     func checkOpenAIConnectivity() {
@@ -922,9 +1024,49 @@ final class AppStore: ObservableObject {
         guard !foxPinging else { return }
         foxPinging = true
         Task {
-            defer { foxPinging = false }
-            do { foxLocations = try await FoxRuntime.shared.ping(); statusLine = "Fox delays updated" }
+            defer { foxPinging = false; foxPendingPingCodes = [] }
+            do { try await measureFoxLocations(); statusLine = "Fox delays updated" }
             catch { statusLine = error.localizedDescription }
+        }
+    }
+
+    private func measureFoxLocations() async throws {
+        foxPendingPingCodes = Set(foxLocations.map(\.code))
+        foxLocations = try await FoxRuntime.shared.ping { [weak self] location in
+            await self?.receiveFoxPing(location)
+        }
+    }
+
+    private func receiveFoxPing(_ location: FoxLocation) {
+        if let index = foxLocations.firstIndex(where: { $0.code == location.code }) {
+            foxLocations[index] = location
+        } else {
+            foxLocations.append(location)
+        }
+        foxPendingPingCodes.remove(location.code)
+    }
+
+    func pingFoxConnection() {
+        guard foxConnected, tunnel.connected else { pingFox(); return }
+        guard !pinging, !tunnel.connecting else { return }
+        pinging = true
+        let port = activeLocalProxyPort
+        Task {
+            defer { pinging = false }
+            do {
+                // Use the existing local tunnel, without probing or changing
+                // any other country, account, or selected endpoint.
+                let probe = try await ConnectivityTester.testHTTPViaLocalProxy(
+                    url: "https://www.gstatic.com/generate_204",
+                    proxyHost: "127.0.0.1", proxyPort: port, timeout: 5)
+                guard foxConnected, tunnel.connected else { return }
+                lastPingMs = probe.latencyMs
+                statusLine = "Fox connected tunnel · \(probe.latencyMs) ms"
+            } catch {
+                guard foxConnected, tunnel.connected else { return }
+                lastPingMs = nil
+                statusLine = "Fox connected tunnel · Timeout"
+            }
         }
     }
 
@@ -983,8 +1125,8 @@ final class AppStore: ObservableObject {
                     while foxPinging { try await Task.sleep(for: .milliseconds(200)) }
                     if !foxLocations.contains(where: { $0.pingMS != nil }) {
                         foxPinging = true
-                        do { foxLocations = try await FoxRuntime.shared.ping(); foxPinging = false }
-                        catch { foxPinging = false; throw error }
+                        do { try await measureFoxLocations(); foxPinging = false; foxPendingPingCodes = [] }
+                        catch { foxPinging = false; foxPendingPingCodes = []; throw error }
                     }
                     try Task.checkCancellation()
                 }
@@ -1151,6 +1293,8 @@ final class AppStore: ObservableObject {
             collapsedSubscriptionIDs: Array(collapsedSubscriptionIDs),
             profileCountryCodes: profileCountryCodes,
             routerSocksModeEnabled: routerSocksModeEnabled,
+            routerSocksPort: routerSocksPort,
+            routerConnection: routerConnection,
             fullSystemTunnelEnabled: fullSystemTunnelEnabled
         )
         let encoder = JSONEncoder()
@@ -1210,6 +1354,9 @@ final class AppStore: ObservableObject {
         collapsedSubscriptionIDs = Set(state.collapsedSubscriptionIDs ?? [])
         profileCountryCodes = state.profileCountryCodes ?? [:]
         routerSocksModeEnabled = state.routerSocksModeEnabled ?? false
+        routerConnection = state.routerConnection ?? .automatic
+        routerSocksPort = Self.routerSocksPorts.contains(state.routerSocksPort ?? 43_080)
+            ? (state.routerSocksPort ?? 43_080) : 43_080
         fullSystemTunnelEnabled = state.fullSystemTunnelEnabled ?? false
         if routerSocksModeEnabled && fullSystemTunnelEnabled {
             routerSocksModeEnabled = false

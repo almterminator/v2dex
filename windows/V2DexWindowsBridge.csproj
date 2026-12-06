@@ -6,6 +6,8 @@
     <RootNamespace>V2Dex.Windows</RootNamespace>
     <AssemblyName>V2DexWindowsBridge</AssemblyName>
     <UseWinUI>false</UseWinUI>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
 
   <ItemGroup>

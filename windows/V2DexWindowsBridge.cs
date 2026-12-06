@@ -215,7 +215,7 @@ namespace V2Dex.Windows
                 ["name"] = name.Length > 0 ? name : $"{protocol.ToUpperInvariant()} {parsed.Host}",
                 ["protocol"] = protocol,
                 ["server"] = parsed.Host,
-                ["port"] = parsed.IsDefaultPort ? (protocol == "https" ? 443 : 80) : parsed.Port,
+                ["port"] = parsed.IsDefaultPort ? (protocol == "socks5" ? 1080 : protocol == "https" ? 443 : 80) : parsed.Port,
                 ["username"] = credentials.username,
                 ["password"] = credentials.password,
                 ["rawUri"] = raw
@@ -229,11 +229,13 @@ namespace V2Dex.Windows
                 return (null, null);
             }
 
-            var decoded = DecodePercentEncodingRepeatedly(userInfo);
+            var decoded = Uri.UnescapeDataString(userInfo);
             try
             {
-                var base64Decoded = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(decoded));
-                if (!string.IsNullOrWhiteSpace(base64Decoded))
+                var encoded = decoded.Replace('-', '+').Replace('_', '/');
+                encoded = encoded.PadRight((encoded.Length + 3) / 4 * 4, '=');
+                var base64Decoded = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(encoded));
+                if (!decoded.Contains(':') && base64Decoded.Contains(':'))
                 {
                     decoded = base64Decoded;
                 }

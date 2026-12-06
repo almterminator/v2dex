@@ -30,8 +30,8 @@ python3 - "$APP_DIR" <<'PY'
 import plistlib,pathlib,sys
 p=pathlib.Path(sys.argv[1])
 info={'CFBundleIdentifier':'com.alireza.v2dex','CFBundleExecutable':'V2Dex','CFBundleName':'V2Dex',
-      'CFBundleDisplayName':'V2Dex','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.3.0',
-      'CFBundleVersion':'30','LSMinimumSystemVersion':'14.0','NSHighResolutionCapable':True,
+      'CFBundleDisplayName':'V2Dex','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.3.3',
+      'CFBundleVersion':'33','LSMinimumSystemVersion':'14.0','NSHighResolutionCapable':True,
       'CFBundleIconFile':'AppIcon'}
 (p/'Contents/Info.plist').write_bytes(plistlib.dumps(info))
 PY
@@ -40,6 +40,8 @@ if [[ -f /Applications/V2Dex.app/Contents/Resources/AppIcon.icns ]]; then
 fi
 cp vendor/firefox-vpn-client/LICENSE "$APP_DIR/Contents/Resources/Fox-GPL-3.0.txt"
 cp docs/fox-macos.md "$APP_DIR/Contents/Resources/Fox-Source-and-Notes.txt"
+cp scripts/install_macos_tunnel_helper.py "$APP_DIR/Contents/Resources/"
+cp native/privileged-helper/tunnel_daemon.py "$APP_DIR/Contents/Resources/"
 codesign --force --deep --sign - "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
 print "Built: $APP_DIR"

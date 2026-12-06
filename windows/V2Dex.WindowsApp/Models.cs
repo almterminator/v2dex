@@ -19,6 +19,7 @@ public sealed class ProxyNode
     public string? path { get; set; }
     public string? uuid { get; set; }
     public string? password { get; set; }
+    public string? username { get; set; }
     public string? wsHost { get; set; }
     public string? flow { get; set; }
     public bool? allowInsecure { get; set; }
@@ -72,7 +73,7 @@ public sealed class ProfileItem : INotifyPropertyChanged
     }
 
     public string FlagText => CountryCodeToFlag(CountryCode);
-    public string LatencyText => Pinging ? "..." : LatencyMs is null ? "--" : LatencyMs > 850 ? "TO" : $"{LatencyMs} ms";
+    public string LatencyText => Pinging ? "..." : LatencyMs is null ? "--" : LatencyMs >= 9999 ? "Timeout" : $"{LatencyMs} ms";
     public string LatencyBrushKey => LatencyMs is null ? "TextMuted" : LatencyMs < 750 ? "LatencyGood" : "LatencyWarn";
 
     public event PropertyChangedEventHandler? PropertyChanged;

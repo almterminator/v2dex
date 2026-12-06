@@ -150,10 +150,27 @@ public actor FoxRuntime {
         return try JSONDecoder().decode([FoxLocation].self, from: JSONSerialization.data(withJSONObject: json["locations"] ?? []))
             .filter { $0.code.count == 2 }
     }
-    public func ping() async throws -> [FoxLocation] {
+    public func ping(onResult: @Sendable (FoxLocation) async -> Void) async throws -> [FoxLocation] {
         try await ensureStarted()
-        _ = try await request("locations/ping", method: "POST", body: [:], timeout: 180)
-        return try await locations()
+        var results = try await locations()
+        // The engine merges a batch only after every probe finishes. Request
+        // one country at a time so each real tunnel measurement can be shown
+        // immediately, keeping the cached fast locations first.
+        let targets = results.sorted { ($0.pingMS ?? Int.max) < ($1.pingMS ?? Int.max) }
+        for location in targets {
+            try Task.checkCancellation()
+            let response = try await request("locations/ping", method: "POST",
+                                             body: ["codes": [location.code]], timeout: 45)
+            guard let measured = (response["locations"] as? [[String: Any]])?.first(where: { $0["code"] as? String == location.code }) else {
+                throw FoxError.unavailable("Fox did not return a measurement for \(location.name)")
+            }
+            let updated = FoxLocation(code: location.code, name: location.name, server: location.server,
+                                      pingMS: measured["ping_ms"] as? Int,
+                                      pingError: measured["error"] as? String)
+            if let index = results.firstIndex(where: { $0.code == updated.code }) { results[index] = updated }
+            await onResult(updated)
+        }
+        return results
     }
     public func select(_ code: String) async throws {
         guard code == "fastest" || (code.count == 2 && code.unicodeScalars.allSatisfy({ (65...90).contains($0.value) })) else { throw FoxError.unavailable("Choose a Fox location") }

@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup><TargetFramework>net8.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultCompileItems>false</EnableDefaultCompileItems><NoWarn>CA1416</NoWarn></PropertyGroup>
+ <ItemGroup><Compile Include="Program.cs"/><Compile Include="../V2DexWindowsBridge.cs"/><Compile Include="../WindowsTunnelRuntime.cs"/><Compile Include="../V2Dex.WindowsApp/Models.cs"/><Compile Include="../V2Dex.WindowsApp/XrayFactory.cs"/><Compile Include="../V2Dex.WindowsApp/AppPreferences.cs"/></ItemGroup>
+</Project>

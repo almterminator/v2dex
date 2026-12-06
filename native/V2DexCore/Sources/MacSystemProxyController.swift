@@ -1,9 +1,25 @@
 import AppKit
 import Foundation
+import SystemConfiguration
+import IOKit
+
+public enum RouterConnection: String, Codable, CaseIterable, Sendable {
+    case automatic, wifi, usb
+    public var title: String {
+        switch self { case .automatic: return "Automatic"; case .wifi: return "Wi-Fi"; case .usb: return "USB" }
+    }
+}
+
+public struct RouterSocksTarget: Equatable, Sendable {
+    public let service: String
+    public let interface: String
+    public let host: String
+}
 
 final class MacSystemProxyController {
     private let networksetupPath = "/usr/sbin/networksetup"
     private let stateQueue = DispatchQueue(label: "V2DexCore.MacSystemProxyController")
+    private var routerState: (target: RouterSocksTarget, original: ProxyState)?
     private var savedState: [String: ProxyState] = [:]
 
     func enableProxy(host: String, port: Int) throws {
@@ -100,30 +116,95 @@ final class MacSystemProxyController {
         })
     }
 
-    @discardableResult
-    func enableRouterSocksProxySettings(port: Int) throws -> String {
-        let routerHost = try defaultRouterIPAddress()
-        let services = try primaryProxyCleanupServices()
-        try runProxyCommands(services.flatMap { service in
-            [
-                ["-setsocksfirewallproxy", service, routerHost, String(port)],
-                ["-setwebproxystate", service, "off"],
-                ["-setsecurewebproxystate", service, "off"],
-                ["-setsocksfirewallproxystate", service, "on"]
-            ]
-        })
-        return routerHost
+    static func selectRouterTarget(connection: RouterConnection, primaryInterface: String,
+                                   candidates: [(RouterSocksTarget, RouterConnection)]) -> RouterSocksTarget? {
+        let matches = candidates.filter { connection == .automatic ? $0.0.interface == primaryInterface : $0.1 == connection }
+        return matches.first(where: { $0.0.interface == primaryInterface })?.0 ?? matches.first?.0
+    }
+
+    private func isUSBInterface(_ name: String) -> Bool {
+        if name.hasPrefix("feth") { return true }
+        guard let matching = IOBSDNameMatching(kIOMainPortDefault, 0, name) else { return false }
+        var entry = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        while entry != 0 {
+            if IOObjectConformsTo(entry, "IOUSBHostDevice") != 0 || IOObjectConformsTo(entry, "IOUSBDevice") != 0 {
+                IOObjectRelease(entry); return true
+            }
+            var parent: io_registry_entry_t = 0
+            let result = IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent)
+            IOObjectRelease(entry); entry = result == KERN_SUCCESS ? parent : 0
+        }
+        return false
+    }
+
+    func activeRouterSocksTarget(connection: RouterConnection = .automatic) throws -> RouterSocksTarget {
+        guard let store = SCDynamicStoreCreate(nil, "V2Dex Router" as CFString, nil, nil),
+              let route = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
+              let primaryInterface = route["PrimaryInterface"] as? String,
+              let keys = SCDynamicStoreCopyKeyList(store, "Setup:/Network/Service/[^/]+/Interface" as CFString) as? [String] else {
+            throw MacSystemProxyControllerError.routerGatewayNotFound
+        }
+        func read(_ key: String) -> [String: Any]? { SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any] }
+        var candidates: [(RouterSocksTarget, RouterConnection)] = []
+        for key in keys.sorted() {
+            let base = String(key.dropLast("/Interface".count))
+            guard let interfaceSetup = read(key), let interface = interfaceSetup["DeviceName"] as? String,
+                  let setup = read(base), setup["__INACTIVE__"] == nil,
+                  let service = setup["UserDefinedName"] as? String, !service.isEmpty else { continue }
+            // RNDIS publishes DHCP-fethNN as PrimaryService, while proxy
+            // settings belong to a configured UUID service on that device.
+            let stateBase = base.replacingOccurrences(of: "Setup:", with: "State:")
+            let ipv4 = read(stateBase + "/IPv4")
+                ?? read("State:/Network/Service/DHCP-\(interface)/IPv4")
+                ?? (interface == primaryInterface ? route : nil)
+            guard let host = ipv4?["Router"] as? String, isIPv4Address(host) else { continue }
+            let addresses = (ipv4?["Addresses"] as? [String])
+                ?? (read("State:/Network/Interface/\(interface)/IPv4")?["Addresses"] as? [String]) ?? []
+            guard interface == primaryInterface || !addresses.isEmpty else { continue }
+            let kind: RouterConnection = isUSBInterface(interface) ? .usb
+                : interfaceSetup["Hardware"] as? String == "AirPort" ? .wifi : .automatic
+            candidates.append((RouterSocksTarget(service: service, interface: interface, host: host), kind))
+        }
+        guard let target = Self.selectRouterTarget(connection: connection, primaryInterface: primaryInterface, candidates: candidates) else {
+            throw MacSystemProxyControllerError.routerConnectionUnavailable(connection)
+        }
+        return target
+    }
+
+    func enableRouterSocksProxySettings(target: RouterSocksTarget, port: Int, connection: RouterConnection = .automatic) throws {
+        guard try activeRouterSocksTarget(connection: connection) == target else {
+            throw MacSystemProxyControllerError.routerGatewayNotFound
+        }
+        try disableRouterSocksProxySettings()
+        let service = target.service
+        let original = try currentState(for: service)
+        guard !original.socks.authenticated else {
+            throw MacSystemProxyControllerError.authenticatedRouterProxy(service)
+        }
+        routerState = (target, original)
+        do {
+            try runNetworksetup(["-setsocksfirewallproxy", service, target.host, String(port)])
+            try runNetworksetup(["-setwebproxystate", service, "off"])
+            try runNetworksetup(["-setsecurewebproxystate", service, "off"])
+            try runNetworksetup(["-setsocksfirewallproxystate", service, "on"])
+        } catch {
+            try disableRouterSocksProxySettings()
+            throw error
+        }
     }
 
     func disableRouterSocksProxySettings() throws {
-        let services = try primaryProxyCleanupServices()
-        try runProxyCommands(services.flatMap { service in
-            [
-                ["-setsocksfirewallproxystate", service, "off"],
-                ["-setwebproxystate", service, "off"],
-                ["-setsecurewebproxystate", service, "off"]
-            ]
-        })
+        guard let state = routerState else { return }
+        let service = state.target.service
+        var commands = [
+            ["-setwebproxystate", service, state.original.web.enabled ? "on" : "off"],
+            ["-setsecurewebproxystate", service, state.original.secureWeb.enabled ? "on" : "off"],
+        ]
+        let socks = state.original.socks
+        commands.append(["-setsocksfirewallproxy", service, socks.host, String(socks.port)])
+        commands.append(["-setsocksfirewallproxystate", service, socks.enabled ? "on" : "off"])
+        try runProxyCommands(commands)
+        routerState = nil
     }
 
     private func activeNetworkServices() throws -> [String] {
@@ -141,44 +222,6 @@ final class MacSystemProxyController {
             return name == "wi-fi" || name.hasPrefix("wi-fi ")
         }
         return wifiServices.isEmpty ? services : wifiServices
-    }
-
-    private func defaultRouterIPAddress() throws -> String {
-        if let gateway = try parseRouteGateway() {
-            return gateway
-        }
-        if let gateway = try parseNetstatGateway() {
-            return gateway
-        }
-        throw MacSystemProxyControllerError.routerGatewayNotFound
-    }
-
-    private func parseRouteGateway() throws -> String? {
-        let output = try runCommand(path: "/sbin/route", arguments: ["-n", "get", "default"])
-        for line in output.split(separator: "\n") {
-            let parts = line.split(separator: ":", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { continue }
-            let key = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-            if key == "gateway", isIPv4Address(value) {
-                return value
-            }
-        }
-        return nil
-    }
-
-    private func parseNetstatGateway() throws -> String? {
-        let output = try runCommand(path: "/usr/sbin/netstat", arguments: ["-rn", "-f", "inet"])
-        for line in output.split(separator: "\n") {
-            let columns = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
-            guard columns.count >= 2,
-                  columns[0] == "default",
-                  isIPv4Address(columns[1]) else {
-                continue
-            }
-            return columns[1]
-        }
-        return nil
     }
 
     private func isIPv4Address(_ value: String) -> Bool {
@@ -207,15 +250,16 @@ final class MacSystemProxyController {
     }
 
     private func restore(_ record: ProxyRecord, service: String) throws {
+        let host = record.host.isEmpty ? "127.0.0.1" : record.host
         switch record.kind {
         case .web:
-            try runNetworksetup(["-setwebproxy", service, record.host, String(record.port)])
+            try runNetworksetup(["-setwebproxy", service, host, String(record.port)])
             try runNetworksetup(["-setwebproxystate", service, record.enabled ? "on" : "off"])
         case .secureWeb:
-            try runNetworksetup(["-setsecurewebproxy", service, record.host, String(record.port)])
+            try runNetworksetup(["-setsecurewebproxy", service, host, String(record.port)])
             try runNetworksetup(["-setsecurewebproxystate", service, record.enabled ? "on" : "off"])
         case .socks:
-            try runNetworksetup(["-setsocksfirewallproxy", service, record.host, String(record.port)])
+            try runNetworksetup(["-setsocksfirewallproxy", service, host, String(record.port)])
             try runNetworksetup(["-setsocksfirewallproxystate", service, record.enabled ? "on" : "off"])
         }
     }
@@ -226,15 +270,17 @@ final class MacSystemProxyController {
         return ProxyRecord(
             kind: kind,
             enabled: parsed.enabled,
-            host: parsed.host.isEmpty ? "127.0.0.1" : parsed.host,
-            port: parsed.port
+            host: parsed.host,
+            port: parsed.port,
+            authenticated: parsed.authenticated
         )
     }
 
-    private func parseProxyOutput(_ output: String) -> (enabled: Bool, host: String, port: Int) {
+    private func parseProxyOutput(_ output: String) -> (enabled: Bool, host: String, port: Int, authenticated: Bool) {
         var enabled = false
         var host = ""
         var port = 0
+        var authenticated = false
 
         for line in output.split(separator: "\n") {
             let parts = line.split(separator: ":", maxSplits: 1).map(String.init)
@@ -248,6 +294,8 @@ final class MacSystemProxyController {
                     || value.caseInsensitiveCompare("On") == .orderedSame
             case "Server":
                 host = value
+            case "Authenticated Proxy Enabled":
+                authenticated = value == "1" || value.caseInsensitiveCompare("Yes") == .orderedSame
             case "Port":
                 port = Int(value) ?? 0
             default:
@@ -255,7 +303,7 @@ final class MacSystemProxyController {
             }
         }
 
-        return (enabled, host, port)
+        return (enabled, host, port, authenticated)
     }
 
     @discardableResult
@@ -316,6 +364,7 @@ private struct ProxyRecord {
     let enabled: Bool
     let host: String
     let port: Int
+    let authenticated: Bool
 }
 
 private enum ProxyKind {
@@ -339,6 +388,8 @@ enum MacSystemProxyControllerError: LocalizedError {
     case commandFailed(arguments: [String], message: String)
     case cleanupFailed(messages: [String])
     case routerGatewayNotFound
+    case routerConnectionUnavailable(RouterConnection)
+    case authenticatedRouterProxy(String)
 
     var errorDescription: String? {
         switch self {
@@ -348,7 +399,11 @@ enum MacSystemProxyControllerError: LocalizedError {
         case let .cleanupFailed(messages):
             return "macOS proxy cleanup failed: \(messages.joined(separator: "; "))"
         case .routerGatewayNotFound:
-            return "Could not detect the current Wi-Fi router IP address."
+            return "Could not detect the active network service and its IPv4 router."
+        case .routerConnectionUnavailable(let connection):
+            return "No connected \(connection.title) network with an IPv4 router is available."
+        case let .authenticatedRouterProxy(service):
+            return "An authenticated SOCKS proxy is already configured for \(service)."
         }
     }
 }

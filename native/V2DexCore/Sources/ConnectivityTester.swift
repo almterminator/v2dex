@@ -218,6 +218,8 @@ public enum ConnectivityTester {
         let startedAt = Date()
         let response = try await runCurl(
             arguments: [
+                "-q",
+                "--noproxy", "",
                 "--silent",
                 "--show-error",
                 "--output",

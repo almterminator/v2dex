@@ -9,6 +9,9 @@ struct V2DexApp: App {
             DashboardView()
                 .environmentObject(store)
                 .background(WindowButtonHider())
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    store.restoreRouterProxyOnExit()
+                }
                 .frame(minWidth: 460, minHeight: 760)
         }
         .windowStyle(.hiddenTitleBar)

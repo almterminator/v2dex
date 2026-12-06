@@ -10,10 +10,23 @@ struct FoxPanelView: View {
         store.foxLocations.filter { location in
             search.isEmpty || location.name.localizedCaseInsensitiveContains(search) || location.code.localizedCaseInsensitiveContains(search)
         }.sorted { lhs, rhs in
-            let l = (lhs.pingError ?? "").isEmpty ? (lhs.pingMS ?? Int.max) : Int.max
-            let r = (rhs.pingError ?? "").isEmpty ? (rhs.pingMS ?? Int.max) : Int.max
-            return l == r ? lhs.name < rhs.name : l < r
+            locationSortKey(lhs) < locationSortKey(rhs)
         }
+    }
+
+    private func locationSortKey(_ location: FoxLocation) -> (Int, Int, String, String) {
+        // A cached ping must not rank a country above this scan's completed
+        // results while that country is still waiting for its new measurement.
+        if store.foxPendingPingCodes.contains(location.code) {
+            return (1, 0, location.name, location.code)
+        }
+        if !(location.pingError ?? "").isEmpty {
+            return (2, 0, location.name, location.code)
+        }
+        if let ping = location.pingMS, ping > 0 {
+            return (0, ping, location.name, location.code)
+        }
+        return (1, 0, location.name, location.code)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -63,7 +76,7 @@ struct FoxPanelView: View {
                                 Text(location.flag).font(.system(size: 30))
                                 Text(location.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                                 Spacer()
-                                if store.foxPinging {
+                                if store.foxPendingPingCodes.contains(location.code) {
                                     ProgressView().controlSize(.small)
                                 } else if let error = location.pingError, !error.isEmpty {
                                     Text("Timeout").font(.system(size: 12)).foregroundStyle(.red.opacity(0.85))

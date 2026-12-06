@@ -2,6 +2,23 @@ import XCTest
 @testable import V2DexCore
 
 final class SmokeTests: XCTestCase {
+    func testRouterConnectionSelectsUSBWhileWiFiIsDefault() {
+        let wifi = RouterSocksTarget(service: "Wi-Fi", interface: "en0", host: "10.0.0.1")
+        let usb = RouterSocksTarget(service: "GOD USB 2", interface: "feth52", host: "10.1.0.1")
+        let candidates: [(RouterSocksTarget, RouterConnection)] = [(wifi, .wifi), (usb, .usb)]
+        XCTAssertEqual(MacSystemProxyController.selectRouterTarget(connection: .usb, primaryInterface: "en0", candidates: candidates), usb)
+        XCTAssertEqual(MacSystemProxyController.selectRouterTarget(connection: .wifi, primaryInterface: "feth52", candidates: candidates), wifi)
+        XCTAssertEqual(MacSystemProxyController.selectRouterTarget(connection: .automatic, primaryInterface: "en0", candidates: candidates), wifi)
+        XCTAssertEqual(MacSystemProxyController.selectRouterTarget(connection: .automatic, primaryInterface: "feth52", candidates: candidates), usb)
+        XCTAssertNil(MacSystemProxyController.selectRouterTarget(connection: .usb, primaryInterface: "en0", candidates: [(wifi, .wifi)]))
+    }
+
+    func testRouterConnectionPreferenceRoundTrips() throws {
+        for connection in RouterConnection.allCases {
+            XCTAssertEqual(try JSONDecoder().decode(RouterConnection.self, from: JSONEncoder().encode(connection)), connection)
+        }
+    }
+
     func testPerAppConfigRoutesOnlySelectedProcessesThroughProxy() throws {
         let node = ProxyNode(
             id: "1",
